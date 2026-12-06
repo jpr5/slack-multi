@@ -197,9 +197,10 @@ Each workspace's `token` has exactly one of `env`, `command`, or `op`:
 - `account` is allowed only with `op`. It must be a string with no spaces that does
   not start with `-`.
 
-A token value anywhere in the file is refused: any key, value or comment, in any YAML
-document, that looks like `xoxp-...`, `xoxb-...`, `xapp-...` and so on. The error does
-not show it.
+A token value anywhere in the file is refused: any key, value or comment that looks
+like `xoxp-...`, `xoxb-...`, `xapp-...` and so on. The error does not show it. A file
+with more than one YAML document (a second `---`) is refused too, because only the
+first document would be read.
 
 The resolved token must be one word. A source that prints more than one line, or a
 value with spaces or control characters in it, is refused, and the value is not shown.
@@ -242,14 +243,17 @@ An empty variable counts as unset, and so does a relative `XDG_CONFIG_HOME`.
 
 The server refuses to start if the file is missing, unreadable, or invalid:
 
-- bad YAML, or YAML tags;
+- bad YAML, YAML tags, or more than one YAML document;
 - a token value anywhere in the file (see above);
 - a top level that is not a mapping with a `workspaces` list, or any other
   top-level key;
 - an empty `workspaces` list;
+- a workspace entry that is not a mapping, or whose `name` is not a string or an
+  integer;
 - a workspace with a missing `name` or `token`, or with a key other than `name`,
   `team_id`, `domain`, `token` and `blocked_channels` (so a misspelled
-  `blocked_channel` is an error, not a list that blocks nothing);
+  `blocked_channel` is an error, not a list that blocks nothing), including a null
+  key (`~:` or `null:`);
 - a `team_id` or `domain` that is not a string or an integer;
 - a bad token source (see the rules above);
 - a bad `blocked_channels` entry, or a `blocked_channels` key with no value (write

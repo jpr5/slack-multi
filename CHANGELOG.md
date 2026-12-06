@@ -15,11 +15,14 @@ Breaking changes:
   it cannot be checked against `blocked_channels`.
 - The config is checked more strictly at start. A bad config prints an error that
   names the file and exits with status 1. Refused:
-  - a key, value or comment anywhere in the file, in any YAML document, that looks
-    like a Slack token (the error does not show it);
+  - a key, value or comment anywhere in the file that looks like a Slack token (the
+    error does not show it);
+  - a file with more than one YAML document (only the first would be read);
   - YAML tags;
-  - an unknown key, at the top level or in a workspace entry (so a misspelled
-    `blocked_channel` is an error);
+  - an unknown key, at the top level or in a workspace entry, including a null key
+    (`~:` or `null:`) (so a misspelled `blocked_channel` is an error);
+  - a workspace entry that is not a mapping, or a `name` that is not a string or an
+    integer;
   - an empty `workspaces` list;
   - a `team_id` or `domain` that is not a string or an integer;
   - a token spec without exactly one of `env`, `command` or `op`;
