@@ -91,7 +91,9 @@ class StrictConfigTest < Minitest::Test
     end
 
     def test_token_shaped_yaml_tag_is_not_echoed
-        refused(entry(token: "!ruby/object:#{FAKE} { env: A }"), /a key or value looks like a Slack token/)
+        # The tag is %-escaped (%78 is "x"), so the raw scan does not see a token and
+        # only the YAML error's own redaction keeps it out of the message.
+        refused(entry(token: "!ruby/object:%78#{FAKE[1..]} { env: A }"), /YAML tags are not allowed \(.*not shown\)/)
     end
 
     def test_example_config_still_loads

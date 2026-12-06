@@ -215,6 +215,7 @@ class BinConfigErrorTest < Minitest::Test
         Dir.mktmpdir do |d|
             bad = File.join(d, "bad.yml")
             File.write(bad, "workspaces: [\n")
+            File.chmod(0o600, bad) # else a umask 002 run adds the group-writable warning line
             [
                 { "SLACK_MULTI_CONFIG" => File.join(d, "missing.yml") },
                 { "SLACK_MULTI_CONFIG" => bad },

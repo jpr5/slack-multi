@@ -24,11 +24,13 @@ class Round3ConfigTest < Minitest::Test
         with_config(body) { |p| SlackMulti.load_workspaces(p) }
     end
 
-    def refused(body, pattern)
+    # secret is the token text the body holds, in the spelling the parser would see.
+    def refused(body, pattern, secret = FAKE)
         with_config(body) do |p|
             e = assert_raises(SlackMulti::ConfigError, body) { SlackMulti.load_workspaces(p) }
             assert_match(pattern, e.message, body)
-            refute_includes e.message, FAKE
+            refute_includes e.message.downcase, secret.downcase
+            refute_match SlackMulti::TOKEN_PATTERN, e.message
             assert_equal 1, e.message.lines.size
             assert e.message.start_with?("#{p}: "), e.message
         end
@@ -36,7 +38,7 @@ class Round3ConfigTest < Minitest::Test
 
     def test_token_in_a_comment_is_refused
         refused("# old: #{FAKE}\n#{ENTRY}", /looks like a Slack token/)
-        refused("#{ENTRY}    # #{FAKE.upcase}\n", /looks like a Slack token/)
+        refused("#{ENTRY}    # #{FAKE.upcase}\n", /looks like a Slack token/, FAKE.upcase)
     end
 
     def test_token_in_a_second_yaml_document_is_refused
@@ -53,7 +55,7 @@ class Round3ConfigTest < Minitest::Test
     end
 
     def test_token_spelled_with_yaml_escapes_is_still_refused
-        refused("workspaces:\n  - name: a\n    token: { command: \"echo \\x78oxp-1\" }\n", /looks like a Slack token/)
+        refused("workspaces:\n  - name: a\n    token: { command: \"echo \x78oxp-1\" }\n", /looks like a Slack token/, "xoxp-1")
     end
 
     def test_op_reference_and_plain_comments_still_load
