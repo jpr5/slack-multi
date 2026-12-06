@@ -7,7 +7,7 @@ require "uri"
 module SlackMulti
     class SlackError < StandardError; end
 
-    # Minimal Slack Web API client for one user token. Read-only methods only.
+    # Minimal Slack Web API client for one user token.
     class SlackClient
         BASE = "https://slack.com/api/"
 
