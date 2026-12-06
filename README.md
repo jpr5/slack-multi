@@ -311,7 +311,7 @@ warning comes before any error, and on its own does not stop the server. Run
   order. Notifications in a batch add no entry, a batch of only notifications gets
   no reply, and an empty batch is an `invalid request` error. An unexpected internal
   error is reported to the client only as `internal error` (code `-32603`), and the
-  details (class, message, location) go to stderr.
+  class and location go to stderr; the message is not logged, as it can quote a token.
 
 ## Safety
 

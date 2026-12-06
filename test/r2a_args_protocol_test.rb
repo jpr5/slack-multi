@@ -118,7 +118,7 @@ class ArgsProtocolTest < Minitest::Test
         assert_empty @calls
     end
 
-    def test_internal_argument_error_is_generic_to_client_and_logged
+    def test_internal_argument_error_is_generic_to_client_and_logged_by_class_only
         boom = Object.new
         def boom.list_workspaces = raise(ArgumentError, "bad state reading /secret/path/internal.rb")
         log = StringIO.new
@@ -126,7 +126,8 @@ class ArgsProtocolTest < Minitest::Test
         assert_equal(-32603, error_code(replies[0]))
         assert_equal 1, replies[0]["id"]
         refute_match(/secret|ArgumentError/, JSON.generate(replies[0]))
-        assert_match(%r{ArgumentError: bad state reading /secret/path/internal\.rb}, log.string)
+        assert_match(/internal error: ArgumentError \(/, log.string)
+        refute_match(%r{bad state|/secret/path/internal\.rb}, log.string)
         assert_equal({ "jsonrpc" => "2.0", "id" => 2, "result" => {} }, replies[1])
     end
 
