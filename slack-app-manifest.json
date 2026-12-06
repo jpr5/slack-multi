@@ -1,6 +1,6 @@
 {
   "display_information": {
-    "name": "slack-multi reader",
+    "name": "slack-multi",
     "description": "Multi-workspace Slack search, read, post and react for a local MCP server."
   },
   "oauth_config": {
@@ -13,7 +13,6 @@
         "im:history",
         "mpim:history",
         "reactions:read",
-        "users:read",
         "chat:write",
         "reactions:write"
       ]
