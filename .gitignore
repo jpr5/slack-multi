@@ -3,3 +3,4 @@ workspaces.yml
 *.local.yml
 .env
 .env.*
+workspaces.yaml

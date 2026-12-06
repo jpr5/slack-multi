@@ -203,7 +203,7 @@ module SlackMulti
                 requested = params["protocolVersion"]
                 { protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.include?(requested) ? requested : PROTOCOL_VERSION,
                   capabilities: { tools: {} },
-                  serverInfo: { name: "slack-multi", version: "0.2.0" } }
+                  serverInfo: { name: "slack-multi", version: "0.3.0" } }
             when "ping" then {}
             when "tools/list" then { tools: TOOLS }
             when "tools/call" then call_tool(params)
