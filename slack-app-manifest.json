@@ -1,7 +1,7 @@
 {
   "display_information": {
     "name": "slack-multi reader",
-    "description": "Read-only multi-workspace search for a local MCP server."
+    "description": "Multi-workspace Slack search, read, post and react for a local MCP server."
   },
   "oauth_config": {
     "redirect_urls": ["https://localhost:3119/callback"],
@@ -13,7 +13,9 @@
         "im:history",
         "mpim:history",
         "reactions:read",
-        "users:read"
+        "users:read",
+        "chat:write",
+        "reactions:write"
       ]
     }
   },

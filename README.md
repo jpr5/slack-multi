@@ -4,7 +4,8 @@ A small local MCP server (stdio) that reads **all of your Slack workspaces at on
 One `search` call fans out to every workspace you configure and tags each result with
 the workspace it came from.
 
-It is read-only. It has no tools that post, react, or change anything in Slack.
+It can also post a message and add a reaction, as you, in one workspace at a time.
+It has no tools that edit, delete, or schedule anything in Slack.
 
 ## Why
 
@@ -25,6 +26,8 @@ error entry in the result; the others still answer.
 | `read_channel(workspace, channel, oldest?, latest?, limit?)` | Messages in one channel or DM. | `conversations.history` |
 | `read_thread(workspace, channel, ts, oldest?, limit?)` | A thread's parent and replies. | `conversations.replies` |
 | `get_reactions(workspace, channel, ts)` | Reactions on one message. | `reactions.get` |
+| `send_message(workspace, channel, text, thread_ts?)` | Post a message as you. With `thread_ts` it replies in that thread and never broadcasts the reply to the channel. Returns `channel`, `ts`, and `permalink`. | `chat.postMessage`, `chat.getPermalink` |
+| `add_reaction(workspace, channel, ts, emoji)` | Add a reaction as you. `emoji` is the name without colons, for example `white_check_mark`. | `reactions.add` |
 | `list_workspaces()` | Configured workspaces and whether each token works. | `auth.test` |
 
 `workspace` accepts the configured name, the team ID, or the domain.
@@ -54,7 +57,7 @@ A search result looks like this (message text shortened):
 ## Create the Slack app (once per workspace)
 
 Use the included manifest, [`slack-app-manifest.json`](slack-app-manifest.json). It asks
-for these **user** scopes only, all read-only:
+for these **user** scopes only:
 
 | Scope | Used for |
 |-------|----------|
@@ -65,6 +68,13 @@ for these **user** scopes only, all read-only:
 | `mpim:history` | group DMs |
 | `reactions:read` | `get_reactions` |
 | `users:read` | user lookups |
+| `chat:write` | `send_message` |
+| `reactions:write` | `add_reaction` |
+
+The two write scopes are needed only for `send_message` and `add_reaction`. If you
+installed the app before they were added, add them under **OAuth & Permissions**
+(or update the manifest) and reinstall the app to get a token that carries them.
+Without them those two tools return `missing_scope`; the read tools still work.
 
 For each workspace:
 
@@ -106,7 +116,7 @@ restart. The server never logs a token or puts one in an error message.
 
 `blocked_channels` lists channel or DM IDs the server must never return. Search hits
 from those channels are dropped (the per-workspace `blocked_dropped` count shows how
-many), and the read tools refuse them.
+many), and the read and write tools refuse them.
 
 ## Register with Claude Code
 
@@ -131,7 +141,8 @@ rake test        # or: ruby -Ilib test/hub_test.rb
 ```
 
 The tests cover the fan-out, workspace tagging, per-workspace errors, blocked channels,
-the token sources, config loading, and the MCP protocol handling.
+the write tools (no broadcast, permalink, reaction names), the token sources, config
+loading, and the MCP protocol handling.
 
 ## License
 
