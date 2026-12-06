@@ -146,9 +146,11 @@ module SlackMulti
         raw = File.binread(path)
         raise token_error(path) if raw.match?(RAW_TOKEN_PATTERN)
         text = raw.force_encoding(Encoding::UTF_8)
-        if YAML.parse_stream(text, filename: path).children.size > 1
+        stream = YAML.parse_stream(text, filename: path)
+        if stream.children.size > 1
             raise ConfigError, "#{path}: the file has more than one YAML document (only one is allowed)"
         end
+        check_duplicate_keys(path, stream)
         YAML.safe_load(text, filename: path) || {}
     rescue Errno::ENOENT
         raise ConfigError, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
@@ -159,6 +161,31 @@ module SlackMulti
     rescue Psych::Exception => e
         raise ConfigError, "#{path}: invalid YAML: #{yaml_detail(e.message.sub(/\A\(.*?\): /, ""))}"
     end
+
+    # YAML keeps only the last of two equal keys in one mapping, so a second
+    # `blocked_channels:` (or a second `workspaces:`) would silently replace the first.
+    # Every mapping in the parsed tree is checked, at any depth. Keys are compared as
+    # written. The walk uses a stack, not recursion. A token-shaped key is refused as
+    # a token, so the message never shows one.
+    def self.check_duplicate_keys(path, stream)
+        stack = [stream]
+        until stack.empty?
+            node = stack.pop
+            stack.concat(node.children || [])
+            next unless node.is_a?(Psych::Nodes::Mapping)
+            seen = {}
+            node.children.each_slice(2) do |key, _|
+                next unless key.is_a?(Psych::Nodes::Scalar)
+                raise token_error(path) if key.value.match?(TOKEN_PATTERN)
+                if seen[key.value]
+                    raise ConfigError, "#{path}: duplicate key '#{key_label(key.value)}' in one mapping " \
+                                       "(YAML would keep only the last one)"
+                end
+                seen[key.value] = true
+            end
+        end
+    end
+    private_class_method :check_duplicate_keys
 
     def self.token_error(path)
         ConfigError.new("#{path}: a key or value looks like a Slack token; " \

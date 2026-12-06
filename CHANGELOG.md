@@ -18,6 +18,8 @@ Breaking changes:
   - a key, value or comment anywhere in the file that looks like a Slack token (the
     error does not show it);
   - a file with more than one YAML document (only the first would be read);
+  - a key that appears twice in the same mapping (YAML keeps only the last one, so a
+    second `blocked_channels` would silently replace the first list);
   - YAML tags;
   - an unknown key, at the top level or in a workspace entry, including a null key
     (`~:` or `null:`) (so a misspelled `blocked_channel` is an error);
