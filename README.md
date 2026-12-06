@@ -58,9 +58,25 @@ still answer. A call fails as a whole only when every workspace it ran in failed
   float (`50.0`). `null` or no value gives the default. Out-of-range values are
   clamped: `count` to 1-100 (default 20), `limit` to 1-200 (default 50 for
   `read_channel`, 100 for `read_thread`). Any other value is refused.
-- An argument that the tool does not declare is refused with a JSON-RPC
-  `invalid params` error, so a misspelled name is not silently dropped. For example,
-  `send_message` refuses `reply_broadcast`.
+- Every other argument must have the type the tool declares. A string argument
+  (`query`, `workspace`, `channel`, `text`, `emoji` and so on) must be a JSON string;
+  a number, list or object is refused, never converted.
+- `sort` must be exactly `timestamp` or `score`, and `sort_dir` exactly `desc` or
+  `asc` (case counts).
+- `ts` and `thread_ts` must be Slack message timestamps such as `"1712345678.000100"`.
+  `oldest` and `latest` may also be whole seconds (`"0"`). A blank `thread_ts` is
+  refused, so a thread reply can never become a top-level post.
+- `workspaces` (for `search`) must be a non-empty list of strings. Leave it out to
+  search every workspace.
+- A required argument that is missing or `null` is refused. A `null` optional
+  argument means "not given".
+- An argument that the tool does not declare is refused, so a misspelled name is
+  not silently dropped. For example, `send_message` refuses `reply_broadcast`.
+- All of these refusals are JSON-RPC `invalid params` errors (code `-32602`), and
+  nothing is sent to Slack. A value of the right type that the tool cannot use (an
+  unknown or ambiguous workspace, a channel that is not a conversation ID or is
+  blocked, a blank `query` or `text`) gives a tool result with `isError: true` and
+  a text that starts with `error:`.
 
 A search result looks like this (message text shortened):
 
@@ -80,8 +96,10 @@ A search result looks like this (message text shortened):
 ```
 
 `returned` is the number of matches returned from that workspace after blocked
-channels are removed. Slack's own `total` is not passed on: it counts matches in
-blocked channels too.
+channels are removed. A match that does not name its channel by conversation ID is
+also removed, because it cannot be checked against `blocked_channels`. Slack's own
+`total` is not passed on: it counts matches in blocked channels too. So `returned`
+can be lower than `count` even when Slack has more matches.
 
 ## Requirements
 
@@ -170,17 +188,34 @@ token:
   account: example.1password.com             # optional
 ```
 
-Each workspace's `token` has exactly one of `env`, `command`, or `op` (`account` is
-allowed only with `op`). A token value anywhere in the file (any value that looks like
-`xoxp-...`, `xoxb-...`, `xapp-...` and so on) is refused.
+Each workspace's `token` has exactly one of `env`, `command`, or `op`:
+
+- `env` is an environment variable name (letters, digits and `_`).
+- `command` is a non-empty string or a non-empty list of strings.
+- `op` must start with `op://`, so a value such as `--help` cannot reach `op` as an
+  option.
+- `account` is allowed only with `op`. It must be a string with no spaces that does
+  not start with `-`.
+
+A token value anywhere in the file is refused: any key or value, at any depth, that
+looks like `xoxp-...`, `xoxb-...`, `xapp-...` and so on. The error does not show it.
+
+The resolved token must be one word. A source that prints more than one line, or a
+value with spaces or control characters in it, is refused, and the value is not shown.
 
 A token is fetched the first time a workspace is used and is then kept in memory
 for the life of the server process, so a password manager asks once, not on every
-call. If Slack rejects a token (`invalid_auth`, `token_revoked`, `token_expired`),
-the server drops it and fetches it again once; if the source now gives a different
-token (it was rotated), the call runs again with it. A rotated token is therefore
-picked up without a restart. A failed fetch is not kept, so the next call tries
-again.
+call. If Slack rejects a token (`invalid_auth`, `not_authed`, `account_inactive`,
+`token_revoked` or `token_expired`), the server drops it and fetches it again, at
+most once per call. If the source now gives a different token (it was rotated), the
+call runs again with it, so a rotated token is picked up without a restart. If the
+source gives back the same token, the server remembers that token as rejected: for
+the next 60 seconds a rejection of it is returned at once, without running the
+source again (at most one password-manager prompt per minute, not one per call). If
+the second fetch fails, the error names both causes, for example
+`auth.test: token_revoked; re-reading the token failed: token command x failed (exit 1)`.
+A failed fetch is not kept, so the next call tries again. A cached token is returned
+at once, even while another workspace's token is being fetched.
 
 A token `command` (and `op read`) is stopped, with any child processes, after 30
 seconds. Errors name the command and its exit status only, never its output. The
@@ -203,19 +238,63 @@ Where the config file is found, first match wins:
 
 An empty variable counts as unset, and so does a relative `XDG_CONFIG_HOME`.
 
-If the file is missing, unreadable, or invalid (bad YAML, YAML tags, a missing `name`
-or `token`, a bad token source, a bad `blocked_channels` entry, or two workspaces that
-share a name, team ID or domain), the server prints one line that names the file and
-the problem to stderr and exits with status 1. If the file is group- or world-writable,
-the server prints a warning (anyone who can edit it can change which command runs to
-fetch your tokens) and still starts. Run `chmod 600` on it.
+The server refuses to start if the file is missing, unreadable, or invalid:
+
+- bad YAML, or YAML tags;
+- a token value anywhere in the file (see above);
+- a top level that is not a mapping with a `workspaces` list, or any other
+  top-level key;
+- an empty `workspaces` list;
+- a workspace with a missing `name` or `token`, or with a key other than `name`,
+  `team_id`, `domain`, `token` and `blocked_channels` (so a misspelled
+  `blocked_channel` is an error, not a list that blocks nothing);
+- a `team_id` or `domain` that is not a string or an integer;
+- a bad token source (see the rules above);
+- a bad `blocked_channels` entry;
+- two workspaces that share a name, team ID or domain.
+
+It prints `slack-multi: <file>: <problem>` to stderr and exits with status 1.
+
+If the file is group- or world-writable, the server prints a warning line to stderr
+(anyone who can edit it can change which command runs to fetch your tokens). The
+warning comes before any error, and on its own does not stop the server. Run
+`chmod 600` on the file.
 
 ## Behavior
 
 - **Failures stay per workspace.** A workspace that fails returns
   `{ "workspace": ..., "ok": false, "error": ... }`; the others still answer.
-  Errors are Slack error codes or `network error (<class>)`; they never contain a
-  token, a raw HTTP body, or command output.
+  The tool result has `isError: true` when its one workspace (or every workspace)
+  failed. An error never contains a token, a raw HTTP body, or command output.
+  The `error` text has one of these forms:
+  - `<method>: <code>`: Slack refused the call, for example
+    `search.messages: token_revoked`. A Slack `error` value that is not a short
+    snake_case code is reported as `unknown_error`.
+  - `<method>: <code>; re-reading the token failed: <token source error>`: Slack
+    rejected the token, and fetching it again failed too.
+  - `<method>: rate_limited (retry after Ns)`: see Rate limits below.
+  - `<method>: HTTP <status> non-JSON response` or
+    `<method>: HTTP <status> unexpected response shape`.
+  - A token source error: `env var NAME is not set`,
+    `<label> failed (exit N)` (or `killed by signal ...`),
+    `<label> timed out after 30s`, `<label>: <program> not found or not executable`,
+    `<label>: could not run (<errno>)`, `token source returned an empty value`, or
+    `token source returned more than one line or whitespace`. The label is
+    `token command <program>` for a list `command`, `token command` for a string
+    `command`, and `op read` for `op`.
+  - `network error (<class>)`: the connection failed before the request was sent,
+    or during a read call.
+  - `<method>: outcome_unknown (<class>); the message may have been posted, check
+    before retrying` (`send_message`), or the same with `the reaction may have been
+    added` (`add_reaction`): the connection failed after the request may have been
+    sent. Check Slack before you try again, or you can make a duplicate.
+  - `Slack posted the message to <channel>, which is blocked by config; delete it
+    by hand`: see `blocked_channels` above.
+  - `unexpected error (<class>)`: a bug. The class and the first lines of the
+    backtrace go to stderr.
+
+  `send_message` can also return `ok: true` with a `permalink_error` in one of these
+  forms. The message was posted.
 - **Rate limits.** If Slack answers `429` with a wait of 5 seconds or less, the server
   waits and retries once. A longer wait or a second `429` returns a
   `rate_limited (retry after Ns)` error for that workspace at once.
@@ -224,8 +303,12 @@ fetch your tokens) and still starts. Run `chmod 600` on it.
 - **Protocol.** Requests are newline-delimited JSON-RPC 2.0 on stdin. A request line
   longer than 1 MiB is skipped and gets an `invalid request` error. Invalid JSON,
   invalid UTF-8, or a malformed request gets a JSON-RPC error reply; the server
-  keeps running. Notifications get no reply. An unexpected internal error is
-  reported to the client as `internal error`, and the details go to stderr.
+  keeps running. Notifications get no reply. A JSON-RPC batch (an array of
+  requests, allowed by protocol version 2025-03-26) gets an array of replies, in
+  order. Notifications in a batch add no entry, a batch of only notifications gets
+  no reply, and an empty batch is an `invalid request` error. An unexpected internal
+  error is reported to the client only as `internal error` (code `-32603`), and the
+  details (class, message, location) go to stderr.
 
 ## Safety
 
@@ -263,7 +346,13 @@ server works the same way.
 ## Tests
 
 ```sh
-rake test        # or: ruby -Ilib -Itest test/hub_test.rb
+rake test
+```
+
+Without `rake`, this runs the same test files:
+
+```sh
+ruby -Ilib -Itest -e 'ARGV.each { |f| require File.expand_path(f) }' test/*_test.rb
 ```
 
 The tests need `minitest` and `rake` (see [Requirements](#requirements)). They cover

@@ -1,8 +1,12 @@
-# Copy to ~/.config/slack-multi/workspaces.yml (or point SLACK_MULTI_CONFIG at it).
+# Copy to ~/.config/slack-multi/workspaces.yml. If XDG_CONFIG_HOME is set to an
+# absolute path, use $XDG_CONFIG_HOME/slack-multi/workspaces.yml instead; or set
+# SLACK_MULTI_CONFIG to the path of this file.
 # Each workspace says WHERE its user token comes from. Never put a token value here:
-# the server refuses to start if any value looks like a Slack token.
+# the server refuses to start if any key or value looks like a Slack token.
+# Keys other than the ones shown below are refused, so a typo fails loudly.
 # The `workspace` argument of the read tools (read_channel, read_thread, get_reactions)
 # and the write tools (send_message, add_reaction) selects one of these entries.
+# `search` runs in every entry, or only in the ones named in its `workspaces` list.
 workspaces:
   - name: work                 # what you pass as `workspace` to the tools
     team_id: TXXXXXXXXXX       # optional; also accepted as a workspace key
@@ -17,7 +21,7 @@ workspaces:
 
   - name: club
     token:
-      op: "op://Example Vault/Example Slack Token/credential"   # 1Password CLI `op read`
+      op: "op://Example Vault/Example Slack Token/credential"   # 1Password CLI `op read`; must start with op://
       account: example.1password.com                           # optional
     # Conversation IDs (C..., G... or D..., upper-case) that no tool may read,
     # search or post to. Channel names and user IDs are refused at load.

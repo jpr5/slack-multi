@@ -10,25 +10,70 @@ Breaking changes:
   value, or non-list is now a config error.
 - `search` reports `returned` per workspace (matches returned after blocked channels
   are removed). `total` and `blocked_dropped` are gone.
-- The config is checked more strictly at start: exactly one token source per
-  workspace, no token values anywhere, no YAML tags, and no two workspaces that share
-  a name, team ID or domain. A bad config prints one line and exits with status 1.
-- Arguments a tool does not declare (for example `reply_broadcast`) are refused, and
-  so are `count`/`limit` values that are not integers.
+- `search` drops a match that does not name its channel by conversation ID, because
+  it cannot be checked against `blocked_channels`.
+- The config is checked more strictly at start. A bad config prints an error that
+  names the file and exits with status 1. Refused:
+  - a key or value anywhere in the file, at any depth, that looks like a Slack token
+    (the error does not show it);
+  - YAML tags;
+  - an unknown key, at the top level or in a workspace entry (so a misspelled
+    `blocked_channel` is an error);
+  - an empty `workspaces` list;
+  - a `team_id` or `domain` that is not a string or an integer;
+  - a token spec without exactly one of `env`, `command` or `op`;
+  - an `op` value that does not start with `op://`;
+  - an `account` that is not a string, has spaces, starts with `-`, or is used
+    without `op`;
+  - two workspaces that share a name, team ID or domain.
+- Tool arguments are checked against the tool's input schema. A mismatch is a
+  JSON-RPC `invalid params` error (`-32602`), and nothing is sent to Slack:
+  - an argument the tool does not declare (for example `reply_broadcast`);
+  - a missing or `null` required argument;
+  - a string argument that is not a JSON string (before, an object `text` was
+    posted as Ruby text, and a numeric `thread_ts` was rounded);
+  - a `sort` or `sort_dir` outside its values (case counts);
+  - a `ts` or `thread_ts` that is not a Slack timestamp, and an `oldest` or `latest`
+    that is not one or a whole number of seconds (a blank `thread_ts` can no longer
+    post at the top level);
+  - a `workspaces` value that is not a non-empty list of strings (`[]` used to
+    search nothing and return no error);
+  - a `count` or `limit` that is not an integer, a digit string or a whole-number
+    float.
+- A write that fails after the request may have been sent (a read timeout, a reset
+  connection) returns `<method>: outcome_unknown (<class>); ...`, which says the
+  message may have been posted (or the reaction added) and to check before retrying,
+  instead of `network error (<class>)`.
 
 Other changes:
 
 - `search` with `sort: score` interleaves the ranked results of each workspace
   instead of sorting by time.
-- `count` and `limit` accept digit strings and whole-number floats; `null` means the
-  default.
+- `count` and `limit` also accept digit strings (`"50"`) and whole-number floats
+  (`50.0`); `null` means the default. Out-of-range integers are clamped.
 - `send_message` reports `permalink_error` (still `ok: true`) when the post worked but
   the permalink lookup failed, and reports an error if Slack posted to a blocked
   channel.
 - A workspace key that matches more than one workspace is refused.
 - Tokens are cached for the life of the process and fetched again once when Slack
-  rejects them, so a rotated token is picked up without a restart.
+  rejects them, so a rotated token is picked up without a restart. `not_authed` and
+  `account_inactive` now count as a rejection too, with `invalid_auth`,
+  `token_revoked` and `token_expired`.
+- If the source gives back the same rejected token, later rejections of that token
+  fail at once for 60 seconds, without running the token source again (no repeated
+  password-manager prompts).
+- If fetching the token again fails, the error names both causes:
+  `<method>: <code>; re-reading the token failed: <token source error>`.
+- A cached token is returned at once, even while another workspace's token is being
+  fetched.
 - Token commands time out after 30 seconds. Errors never include command output.
+- A token command that cannot be started or read reports
+  `<label>: could not run (<errno>)` instead of a network error.
+- A token source that returns more than one line, or a value with whitespace or
+  control characters, is refused with
+  `token source returned more than one line or whitespace`. The value is not shown.
+- A Slack `error` value that is not a short snake_case code is reported as
+  `unknown_error`, not echoed.
 - An empty or relative `XDG_CONFIG_HOME` is ignored. A group- or world-writable
   config file prints a warning.
 - A `429` is retried at most once, and only when Slack asks for a wait of 5 seconds
@@ -38,6 +83,13 @@ Other changes:
 - One workspace failing, for any reason, never fails the others.
 - The MCP server answers malformed or oversized (over 1 MiB) requests with JSON-RPC
   errors instead of stopping.
+- JSON-RPC batches (protocol 2025-03-26) are handled: an array of requests gets an
+  array of replies. A batch of only notifications gets no reply, and an empty batch
+  is an `invalid request` error.
+- An internal error is returned to the client only as `internal error` (`-32603`).
+  The details (class, message, location) go to stderr. An unexpected error inside one
+  workspace is returned as `unexpected error (<class>)` and logged to stderr with its
+  class and first backtrace lines.
 - The manifest no longer asks for `users:read`, and the app is named `slack-multi`.
 - The server reports version 0.3.0.
 
