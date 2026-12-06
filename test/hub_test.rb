@@ -101,7 +101,10 @@ class HubTest < Minitest::Test
         })
         r = hub.search(query: "x")
         assert_equal ["C9"], r[:matches].map { |m| m[:channel_id] }
-        assert_equal 1, r[:workspaces].find { |w| w[:workspace] == "beta" }[:blocked_dropped]
+        beta = r[:workspaces].find { |w| w[:workspace] == "beta" }
+        refute beta.key?(:total), "Slack's total counts blocked hits, so it is not returned"
+        refute beta.key?(:blocked_dropped), "the number of blocked hits is not returned"
+        assert_equal 1, beta[:returned]
         assert_raises(SlackMulti::UsageError) { hub.read_channel(workspace: "beta", channel: "DBLOCKED") }
         assert_raises(SlackMulti::UsageError) { hub.read_thread(workspace: "beta", channel: "DBLOCKED", ts: "5.0") }
         assert_raises(SlackMulti::UsageError) { hub.get_reactions(workspace: "beta", channel: "DBLOCKED", ts: "5.0") }
@@ -185,6 +188,79 @@ class HubTest < Minitest::Test
         assert_empty @calls, "nothing reached Slack"
     end
 
+    NOT_IDS = ["#general", "general", "U0DMUSER1", "W0ENTUSER1", "dblocked", " dblocked ", "c5", "C5 x", "C-5"].freeze
+
+    def test_every_channel_tool_refuses_names_user_ids_and_case_variants
+        hub = build(tokens: ALL, responses: {})
+        NOT_IDS.each do |ch|
+            [
+                -> { hub.send_message(workspace: "beta", channel: ch, text: "x") },
+                -> { hub.add_reaction(workspace: "beta", channel: ch, ts: "1.0", emoji: "eyes") },
+                -> { hub.read_channel(workspace: "beta", channel: ch) },
+                -> { hub.read_thread(workspace: "beta", channel: ch, ts: "1.0") },
+                -> { hub.get_reactions(workspace: "beta", channel: ch, ts: "1.0") },
+            ].each do |call|
+                e = assert_raises(SlackMulti::UsageError, "#{ch.inspect} must be refused") { call.call }
+                assert_match(/conversation ID/, e.message)
+            end
+        end
+        assert_empty @calls, "nothing reached Slack"
+    end
+
+    def test_whitespace_around_a_blocked_id_is_still_blocked
+        hub = build(tokens: ALL, responses: {})
+        e = assert_raises(SlackMulti::UsageError) { hub.send_message(workspace: "beta", channel: " DBLOCKED\n", text: "x") }
+        assert_match(/blocked/, e.message)
+        assert_empty @calls
+    end
+
+    def test_allowed_id_is_stripped_before_it_is_sent
+        hub = build(tokens: ALL, responses: {
+            ["t-a", "chat.postMessage"] => { "ok" => true, "channel" => "C5", "ts" => "7.0" },
+            ["t-a", "chat.getPermalink"] => { "ok" => true, "permalink" => "p" },
+        })
+        assert hub.send_message(workspace: "alpha", channel: " C5 ", text: "hi")[:ok]
+        assert_equal "C5", @calls.first[2][:channel]
+    end
+
+    def test_post_that_slack_resolved_to_a_blocked_channel_is_reported
+        hub = build(tokens: ALL, responses: {
+            ["t-b", "chat.postMessage"] => { "ok" => true, "channel" => "DBLOCKED", "ts" => "7.0" },
+        })
+        r = hub.send_message(workspace: "beta", channel: "C5", text: "hi")
+        refute r[:ok]
+        assert_match(/blocked/, r[:error])
+        assert_equal %w[DBLOCKED 7.0], [r[:channel], r[:ts]]
+        assert_equal ["chat.postMessage"], @calls.map { |c| c[1] }, "no permalink lookup in a blocked channel"
+    end
+
+    def test_blocked_check_ignores_case_and_whitespace
+        w = SlackMulti::Workspace.new(name: "x", blocked_channels: [" dblocked "])
+        assert w.blocked?("DBLOCKED")
+        assert w.blocked?(" dBlocked\t")
+        refute w.blocked?("C1")
+    end
+
+    def test_ambiguous_workspace_key_is_refused
+        calls = []
+        hub = SlackMulti::Hub.new(
+            workspaces: [SlackMulti::Workspace.new(name: "work", domain: "acme", token: { "env" => "A" }),
+                         SlackMulti::Workspace.new(name: "acme", token: { "env" => "B" })],
+            token_resolver: FakeTokens.new("A" => "t-a", "B" => "t-b"),
+            client_factory: ->(t) { FakeClient.new(t, {}, calls) },
+        )
+        e = assert_raises(SlackMulti::UsageError) { hub.send_message(workspace: "acme", channel: "C5", text: "x") }
+        assert_match(/ambiguous/, e.message)
+        assert_empty calls
+    end
+
+    def test_numeric_team_id_and_domain_do_not_break_lookup
+        hub = SlackMulti::Hub.new(workspaces: [SlackMulti::Workspace.new(name: "n", team_id: 12_345, domain: 678, token: {})])
+        assert_equal "n", hub.find_workspace("12345").name
+        assert_equal "n", hub.find_workspace("678").name
+        assert_equal "n", hub.find_workspace(" N ").name
+    end
+
     def test_unknown_workspace_is_a_usage_error
         hub = build(tokens: {}, responses: {})
         assert_raises(SlackMulti::UsageError) { hub.read_channel(workspace: "nope", channel: "C1") }
@@ -238,6 +314,49 @@ class ConfigTest < Minitest::Test
             File.write(p, "workspaces:\n  - name: a\n    token: { value: xyz }\n")
             assert_raises(ArgumentError) { SlackMulti.load_workspaces(p) }
         end
+    end
+
+    def load_yaml(body)
+        Dir.mktmpdir do |d|
+            p = File.join(d, "w.yml")
+            File.write(p, body)
+            SlackMulti.load_workspaces(p)
+        end
+    end
+
+    def ws_yaml(extra) = "workspaces:\n  - name: a\n    token: { env: X }\n#{extra}"
+
+    def test_blocked_channels_are_normalised
+        ws = load_yaml(ws_yaml("    blocked_channels: [' D1 ', C0ABC]\n"))
+        assert_equal %w[D1 C0ABC], ws.first.blocked_channels
+    end
+
+    def test_invalid_blocked_channels_fail_loudly
+        [
+            "    blocked_channels: D1\n",
+            "    blocked_channels: { D1: true }\n",
+            "    blocked_channels: [12345]\n",
+            "    blocked_channels: [general]\n",
+            "    blocked_channels: ['#general']\n",
+            "    blocked_channels: [U0DMUSER1]\n",
+            "    blocked_channels: [d1]\n",
+            "    blocked_channels: ['']\n",
+        ].each do |bad|
+            e = assert_raises(ArgumentError, bad) { load_yaml(ws_yaml(bad)) }
+            assert_match(/blocked_channels/, e.message, bad)
+        end
+    end
+
+    def test_numeric_team_id_and_domain_become_strings
+        ws = load_yaml(ws_yaml("    team_id: 12345\n    domain: 678\n"))
+        assert_equal %w[12345 678], [ws.first.team_id, ws.first.domain]
+    end
+
+    def test_colliding_workspace_keys_fail_loudly
+        body = "workspaces:\n  - name: work\n    domain: acme\n    token: { env: X }\n" \
+               "  - name: ACME\n    token: { env: Y }\n"
+        e = assert_raises(ArgumentError) { load_yaml(body) }
+        assert_match(/acme/i, e.message)
     end
 
     def test_example_config_parses
@@ -367,12 +486,12 @@ class McpServerTest < Minitest::Test
     end
 
     def test_integer_arguments_are_type_checked
-        bad = [[], {}, true, "20", 1.5, "abc"]
+        bad = [[], {}, true, "-5", 1.5, "abc", "5x", " 5", "1e3"]
         replies = serve(*bad.each_with_index.map { |v, i| call(i, "search", { query: "x", count: v }) },
                         '{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"search","arguments":{"query":"x","count":1e400}}}',
                         call(51, "read_channel", { workspace: "a", channel: "C1", limit: true }),
                         call(52, "read_thread", { workspace: "a", channel: "C1", ts: "1.0", limit: {} }))
-        assert_equal [-32602] * 9, replies.map { |r| error_code(r) }
+        assert_equal [-32602] * 12, replies.map { |r| error_code(r) }
         assert_empty @calls
     end
 
@@ -388,9 +507,21 @@ class McpServerTest < Minitest::Test
         assert_equal [100], @calls.select { |c| c[1] == "conversations.replies" }.map { |c| c[2][:limit] }
     end
 
+    def test_digit_strings_count_as_integers
+        serve(call(1, "search", { query: "x", count: "50", workspaces: ["a"] }),
+              call(2, "read_channel", { workspace: "a", channel: "C1", limit: "500" }),
+              call(3, "read_thread", { workspace: "a", channel: "C1", ts: "1.0", limit: "7" }))
+        assert_equal [50], @calls.select { |c| c[1] == "search.messages" }.map { |c| c[2][:count] }
+        assert_equal [200], @calls.select { |c| c[1] == "conversations.history" }.map { |c| c[2][:limit] }
+        assert_equal [7], @calls.select { |c| c[1] == "conversations.replies" }.map { |c| c[2][:limit] }
+        h = hub
+        h.read_channel(workspace: "a", channel: "C1", limit: "30")
+        assert_equal 30, @calls.last[2][:limit]
+    end
+
     def test_hub_rejects_non_integer_count_and_limit
         h = hub
-        assert_raises(SlackMulti::UsageError) { h.search(query: "x", count: "5") }
+        assert_raises(SlackMulti::UsageError) { h.search(query: "x", count: "5x") }
         assert_raises(SlackMulti::UsageError) { h.read_channel(workspace: "a", channel: "C1", limit: true) }
         assert_raises(SlackMulti::UsageError) { h.read_thread(workspace: "a", channel: "C1", ts: "1.0", limit: []) }
         assert_empty @calls
@@ -427,5 +558,157 @@ class McpServerTest < Minitest::Test
         assert_equal 1, replies[0]["id"]
         refute_match(/xoxp|secret|NoMethodError|\.rb:/, JSON.generate(replies[0]))
         assert_match(/NoMethodError/, log.string)
+    end
+end
+
+# A client whose replies come from a per-token script; an exception (class or
+# instance) in the script is raised, the way a broken transport would raise it.
+class ScriptedClient
+    def initialize(token, script, calls)
+        @token = token
+        @script = script
+        @calls = calls
+    end
+
+    def call(method, params = {})
+        @calls << [@token, method, params]
+        r = @script.fetch([@token, method])
+        raise r if r.is_a?(Exception) || (r.is_a?(Class) && r <= Exception)
+        r
+    end
+end
+
+class FanOutTest < Minitest::Test
+    TOKENS = { "A" => "tok-a", "B" => "tok-b" }.freeze
+
+    def ws(name) = SlackMulti::Workspace.new(name: name, team_id: "T#{name.upcase}", token: { "env" => name.upcase }, blocked_channels: [])
+
+    def hub(script)
+        @calls = []
+        calls = @calls
+        SlackMulti::Hub.new(workspaces: [ws("a"), ws("b")], token_resolver: FakeTokens.new(TOKENS),
+                            client_factory: ->(t) { ScriptedClient.new(t, script, calls) })
+    end
+
+    def m(ts, text) = { "channel" => { "id" => "C1" }, "ts" => ts, "text" => text }
+    def resp(*ms) = { "ok" => true, "messages" => { "total" => ms.size, "matches" => ms } }
+
+    def test_any_transport_failure_in_one_workspace_is_its_error_entry
+        failures = [OpenSSL::SSL::SSLError.new("certificate verify failed"), Net::HTTPBadResponse.new("wrong status line"),
+                    IOError.new("closed stream"), Errno::ECONNRESET.new, Net::ReadTimeout.new,
+                    JSON::ParserError.new("unexpected token at '<html>tok-b'"), NoMethodError.new("undefined method 'dig'")]
+        failures.each do |err|
+            r = hub(%w[tok-a search.messages] => resp(m("1.0", "hi")), %w[tok-b search.messages] => err).search(query: "x")
+            a, b = r[:workspaces]
+            assert a[:ok], "#{err.class}: good workspace still answers"
+            assert_equal ["hi"], r[:matches].map { |x| x[:text] }
+            refute b[:ok], err.class.name
+            assert_includes b[:error], err.class.name
+            refute_includes b[:error], "tok-b", "no token or body in the error"
+        end
+    end
+
+    def test_permalink_network_failure_after_a_post_still_reports_the_post
+        [Errno::ECONNRESET, OpenSSL::SSL::SSLError, Net::ReadTimeout, RuntimeError].each do |err|
+            r = hub(%w[tok-a chat.postMessage] => { "ok" => true, "channel" => "C5", "ts" => "7.0" },
+                    %w[tok-a chat.getPermalink] => err).send_message(workspace: "a", channel: "C5", text: "hi")
+            assert r[:ok], err.name
+            assert_equal "7.0", r[:ts]
+            refute r.key?(:permalink)
+            assert_includes r[:permalink_error], err.name
+        end
+    end
+
+    def test_sort_score_keeps_each_workspace_ranking
+        script = { %w[tok-a search.messages] => resp(m("1.0", "a1"), m("9.0", "a2"), m("3.0", "a3")),
+                   %w[tok-b search.messages] => resp(m("2.0", "b1"), m("8.0", "b2")) }
+        r = hub(script).search(query: "x", sort: "score")
+        assert_equal %w[a1 b1 a2 b2 a3], r[:matches].map { |x| x[:text] }
+        assert_equal "score", @calls.first[2][:sort]
+        r = hub(script).search(query: "x")
+        assert_equal %w[9.0 8.0 3.0 2.0 1.0], r[:matches].map { |x| x[:ts] }
+        r = hub(script).search(query: "x", sort_dir: "asc")
+        assert_equal %w[1.0 2.0 3.0 8.0 9.0], r[:matches].map { |x| x[:ts] }
+    end
+
+    def test_repeated_workspace_in_the_subset_is_queried_once
+        r = hub(%w[tok-a search.messages] => resp(m("1.0", "hi"))).search(query: "x", workspaces: %w[a A TA])
+        assert_equal ["tok-a"], @calls.map(&:first)
+        assert_equal ["a"], r[:workspaces].map { |w| w[:workspace] }
+        assert_equal 1, r[:matches].size
+    end
+
+    def test_server_survives_a_tls_failure_in_one_workspace
+        h = hub(%w[tok-a search.messages] => resp(m("1.0", "hi")),
+                %w[tok-b search.messages] => OpenSSL::SSL::SSLError.new("certificate verify failed"))
+        input = StringIO.new([
+            { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search", arguments: { query: "q" } } },
+            { jsonrpc: "2.0", id: 2, method: "ping" },
+        ].map { |x| JSON.generate(x) }.join("\n") + "\n")
+        out = StringIO.new
+        SlackMulti::McpServer.new(h, input: input, output: out).run
+        replies = out.string.lines.map { |l| JSON.parse(l) }
+        assert_equal [1, 2], replies.map { |x| x["id"] }
+        body = JSON.parse(replies[0]["result"]["content"][0]["text"])
+        assert_equal [true, false], body["workspaces"].map { |w| w["ok"] }
+    end
+end
+
+class SlackClientTest < Minitest::Test
+    Res = Struct.new(:code, :body, :headers) do
+        def [](k) = (headers || {})[k]
+    end
+
+    def client(*replies)
+        @sent = []
+        @slept = []
+        sent = @sent
+        SlackMulti::SlackClient.new("tok-z", transport: ->(uri, form) { sent << [uri.path, form]; replies.shift },
+                                             sleeper: ->(s) { @slept << s })
+    end
+
+    def ok(body = { "ok" => true }) = Res.new("200", JSON.generate(body))
+
+    def test_tls_verification_and_timeouts_are_set
+        o = SlackMulti::SlackClient.new("t").http_options
+        assert o[:use_ssl]
+        assert_equal OpenSSL::SSL::VERIFY_PEER, o[:verify_mode]
+        assert_operator o[:open_timeout], :<=, 10
+        assert_operator o[:read_timeout], :<=, 30
+    end
+
+    def test_short_429_is_retried_once
+        c = client(Res.new("429", "", { "Retry-After" => "2" }), ok("ok" => true, "x" => 1))
+        assert_equal 1, c.call("auth.test")["x"]
+        assert_equal [2], @slept
+        assert_equal 2, @sent.size
+    end
+
+    def test_long_429_fails_fast_without_sleeping
+        c = client(Res.new("429", "", { "Retry-After" => "30" }))
+        e = assert_raises(SlackMulti::SlackError) { c.call("auth.test") }
+        assert_match(/auth.test: rate_limited/, e.message)
+        assert_empty @slept
+        assert_equal 1, @sent.size
+    end
+
+    def test_repeated_429_gives_up_after_one_retry
+        c = client(Res.new("429", "", { "Retry-After" => "1" }), Res.new("429", "", { "Retry-After" => "1" }), ok)
+        assert_raises(SlackMulti::SlackError) { c.call("auth.test") }
+        assert_equal [1], @slept
+        assert_equal 2, @sent.size
+    end
+
+    def test_bad_bodies_raise_a_clean_slack_error
+        ["<html>tok-z portal</html>", "[1,2]", "\"hello\"", "null", ""].each do |raw|
+            e = assert_raises(SlackMulti::SlackError, raw) { client(Res.new("200", raw)).call("auth.test") }
+            assert_match(/\Aauth.test: HTTP 200 /, e.message)
+            refute_includes e.message, "tok-z"
+        end
+    end
+
+    def test_slack_error_without_error_field
+        e = assert_raises(SlackMulti::SlackError) { client(ok("ok" => false)).call("auth.test") }
+        assert_equal "auth.test: unknown_error", e.message
     end
 end

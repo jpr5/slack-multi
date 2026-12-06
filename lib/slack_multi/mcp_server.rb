@@ -17,7 +17,7 @@ module SlackMulti
                 name: "search",
                 description: "Search messages across ALL configured Slack workspaces at once. " \
                              "Slack search modifiers pass through unchanged (in:, from:, before:, after:YYYY-MM-DD, has:, is:thread, \"phrase\", -word). " \
-                             "Every match is tagged with its workspace; per-workspace status (ok/error/total) is returned alongside.",
+                             "Every match is tagged with its workspace; per-workspace status (ok/error/returned) is returned alongside.",
                 inputSchema: {
                     type: "object",
                     properties: {
@@ -213,7 +213,8 @@ module SlackMulti
 
         # Rejects arguments the tool does not declare (a misspelled name would
         # otherwise be dropped without notice) and integer arguments of any other
-        # type. A whole-number float such as 20.0 counts as an integer.
+        # type. A whole-number float such as 20.0, or a string of digits such as
+        # "50", counts as an integer.
         def check_arguments(name, args)
             raise RpcError.new(-32602, "invalid params: arguments must be an object") unless args.is_a?(Hash)
             props = TOOL_PROPS[name]
@@ -232,6 +233,7 @@ module SlackMulti
         def integer_arg(key, value)
             return value if value.nil? || value.is_a?(Integer)
             return value.to_i if value.is_a?(Float) && value.finite? && value == value.floor
+            return value.to_i if value.is_a?(String) && value.match?(/\A\d+\z/)
             raise RpcError.new(-32602, "invalid params: #{key} must be an integer")
         end
 
