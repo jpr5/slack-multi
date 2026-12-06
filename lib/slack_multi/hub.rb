@@ -25,7 +25,7 @@ module SlackMulti
         def search(query:, count: 20, sort: "timestamp", sort_dir: "desc", workspaces: nil)
             raise UsageError, "query is required" if query.to_s.strip.empty?
             count = count.to_i.clamp(1, 100)
-            targets = workspaces ? Array(workspaces).map { |w| find_workspace(w) } : @workspaces
+            targets = workspaces ? Array(workspaces).map { |w| find_workspace(w) }.uniq(&:name) : @workspaces
             per = fan_out(targets) do |ws, client|
                 body = client.call("search.messages", query: query, count: count, sort: sort, sort_dir: sort_dir)
                 msgs = body.dig("messages", "matches") || []
@@ -36,9 +36,16 @@ module SlackMulti
                     blocked_dropped: msgs.size - kept.size,
                 }
             end
-            matches = per.flat_map { |r| r.delete(:matches) || [] }
-            matches.sort_by! { |m| m[:ts].to_f }
-            matches.reverse! unless sort_dir.to_s == "asc"
+            lists = per.map { |r| r.delete(:matches) || [] }
+            matches =
+                if sort.to_s == "score"
+                    # Each workspace ranks its own results and the scores do not compare
+                    # across workspaces, so take rank 1 from each, then rank 2, and so on.
+                    lists.map(&:size).max.to_i.times.flat_map { |i| lists.filter_map { |l| l[i] } }
+                else
+                    sorted = lists.flatten.sort_by { |m| m[:ts].to_f }
+                    sort_dir.to_s == "asc" ? sorted : sorted.reverse
+                end
             { query: query, workspaces: per, matches: matches }
         end
 
@@ -90,8 +97,9 @@ module SlackMulti
                 begin
                     link = client.call("chat.getPermalink", channel: posted[:channel], message_ts: posted[:ts])
                     posted[:permalink] = link["permalink"]
-                rescue SlackError => e
-                    posted[:permalink_error] = e.message
+                rescue StandardError => e
+                    # The post went out; reporting it as failed would invite a duplicate retry.
+                    posted[:permalink_error] = safe_error(e)
                 end
                 posted.compact
             end
@@ -141,12 +149,25 @@ module SlackMulti
                     base = { workspace: ws.name }
                     begin
                         base.merge(ok: true).merge(yield(ws, client_for(ws)))
-                    rescue TokenError, SlackError, SystemCallError, Timeout::Error, IOError, SocketError => e
-                        base.merge(ok: false, error: e.message)
+                    rescue StandardError => e
+                        # However one workspace fails, it becomes that workspace's error entry.
+                        base.merge(ok: false, error: safe_error(e))
                     end
                 end
             end
             threads.map(&:value)
+        end
+
+        # TokenError and SlackError messages are built by this gem and never hold a
+        # token or a raw body. Any other error is reported by class only.
+        def safe_error(e)
+            case e
+            when TokenError, SlackError then e.message
+            when SystemCallError, IOError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError,
+                 Net::ProtocolError, Net::HTTPBadResponse
+                "network error (#{e.class})"
+            else "unexpected error (#{e.class})"
+            end
         end
 
         def one(ws, &blk)
