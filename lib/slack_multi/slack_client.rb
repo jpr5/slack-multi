@@ -8,6 +8,17 @@ require "uri"
 module SlackMulti
     class SlackError < StandardError; end
 
+    # A reply that is not a JSON object (an HTTP error page, say). It does not say
+    # whether Slack did the request.
+    class UnparsedResponse < SlackError
+        attr_reader :status
+
+        def initialize(message, status)
+            super(message)
+            @status = status
+        end
+    end
+
     # Minimal Slack Web API client for one user token.
     #
     # The server is a single stdio loop, so a rate-limited workspace must not stall
@@ -84,10 +95,11 @@ module SlackMulti
         # anything else, and errors are shown to the MCP client.
         def parse(method, res)
             body = JSON.parse(res.body.to_s)
-            raise SlackError, "#{method}: HTTP #{res.code} unexpected response shape" unless body.is_a?(Hash)
-            body
+            return body if body.is_a?(Hash)
+
+            raise UnparsedResponse.new("#{method}: HTTP #{res.code} unexpected response shape", res.code)
         rescue JSON::ParserError
-            raise SlackError, "#{method}: HTTP #{res.code} non-JSON response"
+            raise UnparsedResponse.new("#{method}: HTTP #{res.code} non-JSON response", res.code)
         end
     end
 end

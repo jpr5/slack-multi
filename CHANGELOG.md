@@ -43,7 +43,9 @@ Breaking changes:
 - A write that fails after the request may have been sent (a read timeout, a reset
   connection) returns `<method>: outcome_unknown (<class>); ...`, which says the
   message may have been posted (or the reaction added) and to check before retrying,
-  instead of `network error (<class>)`.
+  instead of `network error (<class>)`. A reply to a write that cannot be read (not
+  JSON, such as an HTTP 5xx page) is also `outcome_unknown (HTTP <status>)`, not a
+  plain error.
 
 Other changes:
 
@@ -51,6 +53,8 @@ Other changes:
   instead of sorting by time.
 - `count` and `limit` also accept digit strings (`"50"`) and whole-number floats
   (`50.0`); `null` means the default. Out-of-range integers are clamped.
+- `search` with `sort: null` or `sort_dir: null` uses the defaults (`timestamp`,
+  `desc`), so it still returns the newest matches.
 - `send_message` reports `permalink_error` (still `ok: true`) when the post worked but
   the permalink lookup failed, and reports an error if Slack posted to a blocked
   channel.
