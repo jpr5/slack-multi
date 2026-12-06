@@ -29,15 +29,22 @@ module SlackMulti
             @timeout = timeout
             @runner = runner || method(:run_with_timeout)
             @cache = {}
-            @lock = Mutex.new
+            @cache_lock = Mutex.new
+            @resolve_lock = Mutex.new
         end
 
-        # Serialized on purpose: concurrent fan-out resolves each source once, and a
-        # password manager sees one request at a time.
+        # A cached token is returned at once, even while another source is being
+        # resolved. Resolution itself is serialized on purpose: concurrent fan-out
+        # resolves each source once, and a password manager sees one request at a time.
         def fetch(spec)
             spec = (spec || {}).transform_keys(&:to_s)
-            @lock.synchronize do
-                @cache[spec] ||= resolve(spec)
+            cached = @cache_lock.synchronize { @cache[spec] }
+            return cached if cached
+            @resolve_lock.synchronize do
+                cached = @cache_lock.synchronize { @cache[spec] }
+                return cached if cached
+                token = resolve(spec)
+                @cache_lock.synchronize { @cache[spec] = token }
             end
         end
 
@@ -45,7 +52,7 @@ module SlackMulti
         # is still the given token, so a token another thread just refreshed stays.
         def forget(spec, token)
             spec = (spec || {}).transform_keys(&:to_s)
-            @lock.synchronize do
+            @cache_lock.synchronize do
                 @cache.delete(spec) if @cache[spec] == token
             end
         end
@@ -74,6 +81,9 @@ module SlackMulti
                 end
             token = token.strip
             raise TokenError, "token source returned an empty value" if token.empty?
+            # A token is one word. Anything else is not echoed: it could be a token
+            # followed by debug output, and an HTTP header cannot hold a newline anyway.
+            raise TokenError, "token source returned more than one line or whitespace" if token.match?(/[[:space:]]|[[:cntrl:]]/)
             token.freeze
         end
 
@@ -91,6 +101,10 @@ module SlackMulti
             raise TokenError, "#{label} timed out after #{@timeout}s"
         rescue Errno::ENOENT, Errno::EACCES
             raise TokenError, "#{label}: #{safe_name(argv.first)} not found or not executable"
+        rescue SystemCallError, IOError => e
+            # The command could not be started or read (EMFILE, ENOEXEC, E2BIG, ...).
+            # This is a token-source failure, not a network one; only the class is named.
+            raise TokenError, "#{label}: could not run (#{e.class.name.split("::").last})"
         end
 
         def describe(status)

@@ -18,6 +18,9 @@ module SlackMulti
         OPEN_TIMEOUT = 5
         READ_TIMEOUT = 15
         MAX_RETRY_WAIT = 5
+        # Slack error codes are short snake_case words. Anything else (an object, a
+        # long or free-form string) is not echoed, for the same reason as the body.
+        ERROR_CODE = /\A[a-z0-9_]{1,64}\z/
 
         def initialize(token, open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT,
                        transport: nil, sleeper: ->(s) { sleep(s) })
@@ -53,7 +56,7 @@ module SlackMulti
                 raise SlackError, "#{method}: rate_limited (retry after #{retry_after(res)}s)" if res.code == "429"
             end
             body = parse(method, res)
-            raise SlackError, "#{method}: #{body["error"] || "unknown_error"}" unless body["ok"]
+            raise SlackError, "#{method}: #{error_code(body)}" unless body["ok"]
             body
         end
 
@@ -66,6 +69,11 @@ module SlackMulti
                 req.set_form_data(form)
                 http.request(req)
             end
+        end
+
+        def error_code(body)
+            code = body["error"]
+            code.is_a?(String) && code.match?(ERROR_CODE) ? code : "unknown_error"
         end
 
         def retry_after(res)
