@@ -67,6 +67,8 @@ Other changes:
 - A cached token is returned at once, even while another workspace's token is being
   fetched.
 - Token commands time out after 30 seconds. Errors never include command output.
+- A `command:` list with one element (a path with a space, or text with shell syntax)
+  is run as one program, never through `/bin/sh`. Only the string form uses a shell.
 - A token command that cannot be started or read reports
   `<label>: could not run (<errno>)` instead of a network error.
 - A token source that returns more than one line, or a value with whitespace or
