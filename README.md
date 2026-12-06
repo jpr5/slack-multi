@@ -246,6 +246,8 @@ An empty variable counts as unset, and so does a relative `XDG_CONFIG_HOME`.
 The server refuses to start if the file is missing, unreadable, or invalid:
 
 - bad YAML, YAML tags, or more than one YAML document;
+- a key that appears twice in the same mapping (YAML keeps only the last one, so a
+  second `blocked_channels` would silently replace the first list);
 - a token value anywhere in the file (see above);
 - a top level that is not a mapping with a `workspaces` list, or any other
   top-level key;

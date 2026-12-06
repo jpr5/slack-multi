@@ -20,6 +20,8 @@ Breaking changes:
   - a key, value or comment anywhere in the file that looks like a Slack token (the
     error does not show it);
   - a file with more than one YAML document (only the first would be read);
+  - a key that appears twice in the same mapping (YAML keeps only the last one, so a
+    second `blocked_channels` would silently replace the first list);
   - YAML tags;
   - an unknown key, at the top level or in a workspace entry, including a null key
     (`~:` or `null:`) (so a misspelled `blocked_channel` is an error);
@@ -99,6 +101,10 @@ Other changes:
 - One workspace failing, for any reason, never fails the others.
 - The MCP server answers malformed or oversized (over 1 MiB) requests with JSON-RPC
   errors instead of stopping.
+- A request id that is not valid UTF-8 (such as a lone `\udc00` escape) is refused
+  with `-32600` and a null id before anything reaches Slack; it no longer ends the
+  server. A reply that cannot be encoded becomes an `internal error` reply, and any
+  other failure to write one reply is logged; the server reads the next request.
 - JSON-RPC batches (protocol 2025-03-26) are handled: an array of requests gets an
   array of replies. A batch of only notifications gets no reply, and an empty batch
   is an `invalid request` error.
