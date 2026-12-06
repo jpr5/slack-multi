@@ -7,6 +7,9 @@ require_relative "workspaces"
 module SlackMulti
     class UsageError < StandardError; end
 
+    # A write whose request may have reached Slack before the connection failed.
+    class OutcomeUnknown < SlackError; end
+
     # Fans read calls out across every configured workspace and tags each result
     # with the workspace it came from. A workspace that fails (missing or revoked
     # token, Slack error) yields a per-workspace error entry; it never fails the call.
@@ -15,11 +18,20 @@ module SlackMulti
     class Hub
         attr_reader :workspaces
 
+        # Seconds during which a token that the source gave back unchanged after
+        # Slack rejected it is not read again (see with_client).
+        REREAD_BACKOFF = 60
+
         def initialize(workspaces:, token_resolver: TokenResolver.new,
-                       client_factory: ->(token) { SlackClient.new(token) })
+                       client_factory: ->(token) { SlackClient.new(token) },
+                       log: $stderr, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
             @workspaces = workspaces
             @token_resolver = token_resolver
             @client_factory = client_factory
+            @log = log
+            @clock = clock
+            @rejected = {}
+            @rejected_lock = Mutex.new
         end
 
         def search(query:, count: 20, sort: "timestamp", sort_dir: "desc", workspaces: nil)
@@ -31,12 +43,20 @@ module SlackMulti
             targets = workspaces ? Array(workspaces).map { |w| find_workspace(w) }.uniq(&:name) : @workspaces
             per = fan_out(targets) do |ws, client|
                 body = client.call("search.messages", query: query, count: count, sort: sort, sort_dir: sort_dir)
-                msgs = body.dig("messages", "matches") || []
-                kept = msgs.reject { |m| ws.blocked?(m.dig("channel", "id")) }
+                msgs = body.dig("messages", "matches")
+                msgs = [] unless msgs.is_a?(Array)
+                # A match is kept only if it names its channel by conversation ID and
+                # that channel is not blocked. A match with no usable channel ID cannot
+                # be checked against the blocklist, so it is dropped (fail closed).
+                kept = msgs.select do |m|
+                    id = m.is_a?(Hash) && m["channel"].is_a?(Hash) ? m["channel"]["id"] : nil
+                    id.is_a?(String) && id.match?(CONVERSATION_ID) && !ws.blocked?(id)
+                end
                 # Only the number of matches returned is reported. Slack's own total
                 # counts hits in blocked channels (on every page, not just this one),
-                # so neither it nor a count of dropped hits is passed on: either would
-                # tell the caller that a blocked channel matched the query.
+                # so neither it nor a count of dropped hits is passed on. This narrows
+                # the signal but does not close it: returned < count can still mean
+                # that hits were dropped, some of them possibly in a blocked channel.
                 { returned: kept.size, matches: kept.map { |m| tag_search_match(ws, m) } }
             end
             lists = per.map { |r| r.delete(:matches) || [] }
@@ -101,7 +121,8 @@ module SlackMulti
             ws = find_workspace(workspace)
             channel = guard!(ws, channel)
             one(ws) do |client|
-                body = client.call("chat.postMessage", channel: channel, text: text, thread_ts: thread_ts)
+                body = write_call(client, "chat.postMessage", "the message may have been posted",
+                                  channel: channel, text: text, thread_ts: thread_ts)
                 posted = { channel: body["channel"] || channel, ts: body["ts"], thread_ts: thread_ts }
                 # Defense in depth: if Slack put the message in a blocked channel
                 # anyway, say so plainly (the post has happened) and look up nothing more.
@@ -127,7 +148,8 @@ module SlackMulti
             ws = find_workspace(workspace)
             channel = guard!(ws, channel)
             one(ws) do |client|
-                client.call("reactions.add", channel: channel, timestamp: ts, name: name)
+                write_call(client, "reactions.add", "the reaction may have been added",
+                           channel: channel, timestamp: ts, name: name)
                 { channel: channel, ts: ts, emoji: name }
             end
         end
@@ -172,24 +194,72 @@ module SlackMulti
             id
         end
 
-        # Slack errors that mean the token itself is no longer good.
-        AUTH_ERRORS = /: (?:invalid_auth|token_revoked|token_expired)\z/
+        # The Slack error codes that make the hub read the token again: invalid_auth,
+        # not_authed, account_inactive, token_revoked and token_expired. Any other
+        # error keeps the cached token.
+        AUTH_ERRORS = /: (?:invalid_auth|not_authed|account_inactive|token_revoked|token_expired)\z/
+
+        # Network errors raised before a request can have been sent. Any other
+        # network error on a write leaves the outcome unknown.
+        NOT_SENT = [Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH,
+                    Errno::ENETUNREACH, Errno::EADDRNOTAVAIL].freeze
 
         # Runs the block with a client for ws. If Slack rejects the token, the cached
-        # token is dropped and resolved again; if the source now gives a different
-        # token (it was rotated), the block runs once more with it. A rejected token
-        # means Slack did nothing, so running a write again cannot duplicate it.
+        # token is dropped and resolved again, at most once per call; if the source
+        # now gives a different token (it was rotated), the block runs once more with
+        # it. A rejected token means Slack did nothing, so running a write again cannot
+        # duplicate it. If the source gives back the same token, that token is
+        # remembered as rejected: for REREAD_BACKOFF seconds a rejection of it is
+        # reported at once, without running the source again (one 1Password prompt
+        # per backoff period, not one per call).
         def with_client(ws)
             token = @token_resolver.fetch(ws.token)
             begin
                 yield @client_factory.call(token)
             rescue SlackError => e
                 raise unless e.message.match?(AUTH_ERRORS) && @token_resolver.respond_to?(:forget)
+                raise if recently_rejected?(ws, token)
                 @token_resolver.forget(ws.token, token)
-                fresh = @token_resolver.fetch(ws.token)
-                raise if fresh == token
+                begin
+                    fresh = @token_resolver.fetch(ws.token)
+                rescue StandardError => re
+                    raise SlackError, "#{e.message}; re-reading the token failed: #{safe_error(re)}"
+                end
+                if fresh == token
+                    remember_rejected(ws, token)
+                    raise e
+                end
+                forget_rejected(ws)
                 yield @client_factory.call(fresh)
             end
+        end
+
+        def recently_rejected?(ws, token)
+            @rejected_lock.synchronize do
+                seen, at = @rejected[ws.name]
+                seen == token && @clock.call - at < REREAD_BACKOFF
+            end
+        end
+
+        def remember_rejected(ws, token)
+            @rejected_lock.synchronize { @rejected[ws.name] = [token, @clock.call] }
+        end
+
+        def forget_rejected(ws)
+            @rejected_lock.synchronize { @rejected.delete(ws.name) }
+        end
+
+        # Calls a write method. A network error that can come after the request was
+        # sent (a read timeout, a reset, an early EOF) does not mean the write failed:
+        # Slack may have done it. That is reported as outcome_unknown, so the caller
+        # checks before retrying instead of making a duplicate.
+        def write_call(client, method, maybe, **params)
+            client.call(method, params)
+        rescue *NOT_SENT
+            raise
+        rescue SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError,
+               Net::ProtocolError, Net::HTTPBadResponse => e
+            raise OutcomeUnknown, "#{method}: outcome_unknown (#{e.class}); #{maybe}, check before retrying"
         end
 
         def fan_out(targets)
@@ -208,15 +278,23 @@ module SlackMulti
         end
 
         # TokenError and SlackError messages are built by this gem and never hold a
-        # token or a raw body. Any other error is reported by class only.
+        # token or a raw body. Any other error is reported to the client by class
+        # only. An unexpected one is also logged with its class and first backtrace
+        # lines, so it can be diagnosed; not its message, which can quote a response body.
         def safe_error(e)
             case e
             when TokenError, SlackError then e.message
             when SystemCallError, IOError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError,
                  Net::ProtocolError, Net::HTTPBadResponse
                 "network error (#{e.class})"
-            else "unexpected error (#{e.class})"
+            else
+                log_internal(e)
+                "unexpected error (#{e.class})"
             end
+        end
+
+        def log_internal(err)
+            @log.puts("slack-multi: internal error: #{err.class} (#{Array(err.backtrace).first(3).join(" <- ")})")
         end
 
         def one(ws, &blk)

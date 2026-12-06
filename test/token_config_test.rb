@@ -284,15 +284,17 @@ class AuthRetryTest < Minitest::Test
         assert_equal 1, slack.calls.size
     end
 
+    # The source gives a new (also rejected) token on every read, so only the
+    # one-retry bound stops the hub: a loop would keep reading and retrying.
     def test_retry_happens_once
-        env = { "SLACK_A" => "tok-1" }
+        reads = 0
+        env = Object.new
+        env.define_singleton_method(:[]) { |_name| "tok-#{reads += 1}" }
         slack = RotatingSlack.new([])
-        h = hub(env, slack)
-        h.list_workspaces
-        env["SLACK_A"] = "tok-2"
-        r = h.list_workspaces[:workspaces].first
+        r = hub(env, slack).list_workspaces[:workspaces].first
         refute r[:ok]
-        assert_equal [%w[tok-1 auth.test], %w[tok-1 auth.test], %w[tok-2 auth.test]], slack.calls
+        assert_equal [%w[tok-1 auth.test], %w[tok-2 auth.test]], slack.calls
+        assert_equal 2, reads
     end
 
     def test_other_slack_errors_keep_the_cached_token
