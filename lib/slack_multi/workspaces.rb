@@ -59,17 +59,18 @@ module SlackMulti
         raise ConfigError, "#{path}: the top level must be a mapping with a 'workspaces' list" unless data.is_a?(Hash)
         list = data["workspaces"]
         raise ConfigError, "#{path}: missing 'workspaces' list" unless list.is_a?(Array)
-        unknown = data.keys.find { |k| !TOP_LEVEL_KEYS.include?(k) }
-        raise ConfigError, "#{path}: unknown top-level key '#{key_label(unknown)}' (want only workspaces)" unless unknown.nil?
+        # reject, not find: find returns nil both for "none" and for a null key (`~:`).
+        unknown = data.keys.reject { |k| TOP_LEVEL_KEYS.include?(k) }
+        raise ConfigError, "#{path}: unknown top-level key '#{key_label(unknown.first)}' (want only workspaces)" unless unknown.empty?
         raise ConfigError, "#{path}: no workspaces configured (the 'workspaces' list is empty)" if list.empty?
         list.each_with_index.map do |w, i|
             raise ConfigError, "#{path}: workspace #{i + 1} is not a mapping" unless w.is_a?(Hash)
             name = w["name"]
             raise ConfigError, "#{path}: workspace #{i + 1} is missing 'name'" if name.nil? || name.to_s.strip.empty?
             raise ConfigError, "#{path}: workspace #{i + 1}: 'name' must be a string" unless name.is_a?(String) || name.is_a?(Integer)
-            unknown = w.keys.find { |k| !WORKSPACE_KEYS.include?(k) }
-            unless unknown.nil?
-                raise ConfigError, "#{path}: workspace #{name}: unknown key '#{key_label(unknown)}' " \
+            unknown = w.keys.reject { |k| WORKSPACE_KEYS.include?(k) }
+            unless unknown.empty?
+                raise ConfigError, "#{path}: workspace #{name}: unknown key '#{key_label(unknown.first)}' " \
                                    "(want #{WORKSPACE_KEYS.join(", ")})"
             end
             %w[team_id domain].each do |field|
@@ -125,23 +126,30 @@ module SlackMulti
     end
 
     # A key for an error message: one line, at most 40 characters. The caller has
-    # already refused token-shaped keys, so this never echoes a token.
+    # already refused token-shaped keys, so this never echoes a token. A null key
+    # (`~:` or `null:`) shows as null.
     def self.key_label(key)
-        label = key.to_s.gsub(/[[:cntrl:]]/, "?")
+        label = key.nil? ? "null" : key.to_s.gsub(/[[:cntrl:]]/, "?")
         label.length > 40 ? "#{label[0, 40]}..." : label
     end
     private_class_method :key_label
 
     # The raw bytes are scanned for a token before parsing, so a token in a comment, in
     # a second YAML document, or under a duplicate key (YAML keeps only the last) is
-    # still refused. The parser then reads the same bytes.
+    # still refused. The parser then reads the same bytes. A file with more than one
+    # YAML document is refused: only the first would be read, so the rest of the file
+    # would be ignored without a word and never checked.
     RAW_TOKEN_PATTERN = Regexp.new(TOKEN_PATTERN.source.b, TOKEN_PATTERN.options)
 
     def self.read_config(path)
         warn_if_writable(path)
         raw = File.binread(path)
         raise token_error(path) if raw.match?(RAW_TOKEN_PATTERN)
-        YAML.safe_load(raw.force_encoding(Encoding::UTF_8), filename: path) || {}
+        text = raw.force_encoding(Encoding::UTF_8)
+        if YAML.parse_stream(text, filename: path).children.size > 1
+            raise ConfigError, "#{path}: the file has more than one YAML document (only one is allowed)"
+        end
+        YAML.safe_load(text, filename: path) || {}
     rescue Errno::ENOENT
         raise ConfigError, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
     rescue SystemCallError => e
