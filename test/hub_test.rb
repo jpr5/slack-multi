@@ -247,31 +247,52 @@ class ConfigTest < Minitest::Test
 end
 
 class McpServerTest < Minitest::Test
-    def test_tools_list_and_search_and_send_round_trip
-        hub = SlackMulti::Hub.new(
-            workspaces: [SlackMulti::Workspace.new(name: "a", token: { "env" => "A" }, blocked_channels: [])],
-            token_resolver: FakeTokens.new("A" => "tok"),
-            client_factory: ->(t) {
-                FakeClient.new(t, {
-                    %w[tok search.messages] => { "ok" => true, "messages" => { "total" => 0, "matches" => [] } },
-                    %w[tok chat.postMessage] => { "ok" => true, "channel" => "D1", "ts" => "8.0" },
-                    %w[tok chat.getPermalink] => { "ok" => true, "permalink" => "https://a.slack.com/archives/D1/p80" },
-                    %w[tok reactions.add] => { "ok" => true },
-                }, [])
-            },
+    RESPONSES = {
+        %w[tok search.messages] => { "ok" => true, "messages" => { "total" => 0, "matches" => [] } },
+        %w[tok conversations.history] => { "ok" => true, "messages" => [] },
+        %w[tok conversations.replies] => { "ok" => true, "messages" => [] },
+        %w[tok chat.postMessage] => { "ok" => true, "channel" => "D1", "ts" => "8.0" },
+        %w[tok chat.getPermalink] => { "ok" => true, "permalink" => "https://a.slack.com/archives/D1/p80" },
+        %w[tok reactions.add] => { "ok" => true },
+    }.freeze
+
+    def hub(tokens: { "A" => "tok", "B" => "tok" })
+        @calls = []
+        calls = @calls
+        SlackMulti::Hub.new(
+            workspaces: [SlackMulti::Workspace.new(name: "a", token: { "env" => "A" }, blocked_channels: []),
+                         SlackMulti::Workspace.new(name: "b", token: { "env" => "B" }, blocked_channels: [])],
+            token_resolver: FakeTokens.new(tokens),
+            client_factory: ->(t) { FakeClient.new(t, RESPONSES, calls) },
         )
-        input = StringIO.new([
+    end
+
+    # Feeds raw lines (Hashes are JSON-encoded) to a server, then a ping (id 99).
+    # Returns every reply except the ping, and asserts the ping was answered so the
+    # server is known to have survived.
+    def serve(*lines, hub: self.hub, log: StringIO.new, **opts)
+        raw = (lines.map { |l| l.is_a?(String) ? l : JSON.generate(l) } + [JSON.generate(jsonrpc: "2.0", id: 99, method: "ping")])
+        out = StringIO.new
+        SlackMulti::McpServer.new(hub, input: StringIO.new(raw.join("\n") + "\n"), output: out, log: log, **opts).run
+        replies = out.string.lines.map { |l| JSON.parse(l) }
+        assert_equal({ "jsonrpc" => "2.0", "id" => 99, "result" => {} }, replies.last, "server survived and answered the ping")
+        replies[0...-1]
+    end
+
+    def call(id, name, args) = { jsonrpc: "2.0", id: id, method: "tools/call", params: { name: name, arguments: args } }
+
+    def error_code(reply) = reply.dig("error", "code")
+
+    def test_tools_list_and_search_and_send_round_trip
+        replies = serve(
             { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
             { jsonrpc: "2.0", method: "notifications/initialized" },
             { jsonrpc: "2.0", id: 2, method: "tools/list" },
-            { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "search", arguments: { query: "q" } } },
-            { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "read_channel", arguments: { workspace: "zzz", channel: "C1" } } },
-            { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "send_message", arguments: { workspace: "a", channel: "D1", text: "t", reply_broadcast: true } } },
-            { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "add_reaction", arguments: { workspace: "a", channel: "D1", ts: "8.0", emoji: "eyes" } } },
-        ].map { |m| JSON.generate(m) }.join("\n") + "\n")
-        out = StringIO.new
-        SlackMulti::McpServer.new(hub, input: input, output: out).run
-        replies = out.string.lines.map { |l| JSON.parse(l) }
+            call(3, "search", { query: "q", workspaces: ["a"] }),
+            call(4, "read_channel", { workspace: "zzz", channel: "C1" }),
+            call(5, "send_message", { workspace: "a", channel: "D1", text: "t", thread_ts: "7.0" }),
+            call(6, "add_reaction", { workspace: "a", channel: "D1", ts: "8.0", emoji: "eyes" }),
+        )
         assert_equal [1, 2, 3, 4, 5, 6], replies.map { |r| r["id"] }
         names = replies[1]["result"]["tools"].map { |t| t["name"] }
         assert_equal %w[search read_channel read_thread get_reactions send_message add_reaction list_workspaces], names
@@ -282,7 +303,129 @@ class McpServerTest < Minitest::Test
         sent = JSON.parse(replies[4]["result"]["content"][0]["text"])
         refute replies[4]["result"]["isError"]
         assert_equal %w[D1 8.0 https://a.slack.com/archives/D1/p80], sent.values_at("channel", "ts", "permalink")
+        post = @calls.find { |c| c[1] == "chat.postMessage" }[2]
+        assert_equal({ channel: "D1", text: "t", thread_ts: "7.0" }, post)
+        refute post.key?(:reply_broadcast)
         reacted = JSON.parse(replies[5]["result"]["content"][0]["text"])
         assert_equal "eyes", reacted["emoji"]
+    end
+
+    def test_reply_broadcast_is_rejected_and_never_reaches_slack
+        replies = serve(call(1, "send_message", { workspace: "a", channel: "D1", text: "t", thread_ts: "7.0", reply_broadcast: true }))
+        assert_equal(-32602, error_code(replies[0]))
+        assert_match(/reply_broadcast/, replies[0]["error"]["message"])
+        assert_empty(@calls.select { |c| c[1] == "chat.postMessage" })
+    end
+
+    def test_unknown_or_misspelled_arguments_are_invalid_params
+        replies = serve(call(1, "search", { qeury: "x" }), call(2, "search", { query: "x", Count: 5 }))
+        assert_equal [-32602, -32602], replies.map { |r| error_code(r) }
+        assert_match(/qeury/, replies[0]["error"]["message"])
+        assert_empty @calls
+    end
+
+    def test_non_object_requests_are_invalid_requests
+        replies = serve("null", "5", '"x"', "[]", "[#{JSON.generate(jsonrpc: "2.0", id: 1, method: "ping")}]")
+        assert_equal [-32600] * 5, replies.map { |r| error_code(r) }
+        assert(replies.all? { |r| r.key?("id") && r["id"].nil? })
+    end
+
+    def test_malformed_request_members_are_invalid_requests
+        replies = serve(
+            { jsonrpc: "2.0", id: 1, method: 5 },
+            { jsonrpc: "2.0", id: { "x" => 1 }, method: "ping" },
+            { jsonrpc: "1.0", id: 3, method: "ping" },
+        )
+        assert_equal [-32600, -32600, -32600], replies.map { |r| error_code(r) }
+        assert_equal [1, nil, 3], replies.map { |r| r["id"] }
+    end
+
+    def test_non_object_params_and_arguments_are_invalid_params
+        replies = serve(
+            { jsonrpc: "2.0", id: 1, method: "tools/call", params: 5 },
+            { jsonrpc: "2.0", id: 2, method: "tools/call", params: [1] },
+            { jsonrpc: "2.0", id: 3, method: "initialize", params: "x" },
+            { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "search", arguments: "q" } },
+            { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "search", arguments: [["query", "x"]] } },
+        )
+        assert_equal [-32602] * 5, replies.map { |r| error_code(r) }
+        assert_equal [1, 2, 3, 4, 5], replies.map { |r| r["id"] }
+    end
+
+    def test_invalid_utf8_is_a_parse_error
+        replies = serve("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"x\":\"\xFF\xFE\"}".b)
+        assert_equal(-32700, error_code(replies[0]))
+    end
+
+    def test_oversized_line_is_rejected_without_reaching_slack
+        big = JSON.generate(call(1, "search", { query: "a" * 5000 }))
+        replies = serve(big, call(2, "search", { query: "ok", workspaces: ["a"] }), max_line: 1024)
+        assert_equal(-32600, error_code(replies[0]))
+        assert_nil replies[0]["id"]
+        assert_equal 2, replies[1]["id"]
+        assert_equal ["ok"], @calls.map { |c| c[2][:query] }
+    end
+
+    def test_integer_arguments_are_type_checked
+        bad = [[], {}, true, "20", 1.5, "abc"]
+        replies = serve(*bad.each_with_index.map { |v, i| call(i, "search", { query: "x", count: v }) },
+                        '{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"search","arguments":{"query":"x","count":1e400}}}',
+                        call(51, "read_channel", { workspace: "a", channel: "C1", limit: true }),
+                        call(52, "read_thread", { workspace: "a", channel: "C1", ts: "1.0", limit: {} }))
+        assert_equal [-32602] * 9, replies.map { |r| error_code(r) }
+        assert_empty @calls
+    end
+
+    def test_null_integer_arguments_use_the_default_and_large_values_clamp
+        serve(call(1, "search", { query: "x", count: nil, workspaces: ["a"] }),
+              call(2, "search", { query: "x", count: 10**30, workspaces: ["a"] }),
+              call(3, "search", { query: "x", count: 30.0, workspaces: ["a"] }),
+              call(4, "read_channel", { workspace: "a", channel: "C1", limit: nil }),
+              call(5, "read_thread", { workspace: "a", channel: "C1", ts: "1.0", limit: nil }),
+              call(6, "read_channel", { workspace: "a", channel: "C1", limit: -5 }))
+        assert_equal [20, 100, 30], @calls.select { |c| c[1] == "search.messages" }.map { |c| c[2][:count] }
+        assert_equal [50, 1], @calls.select { |c| c[1] == "conversations.history" }.map { |c| c[2][:limit] }
+        assert_equal [100], @calls.select { |c| c[1] == "conversations.replies" }.map { |c| c[2][:limit] }
+    end
+
+    def test_hub_rejects_non_integer_count_and_limit
+        h = hub
+        assert_raises(SlackMulti::UsageError) { h.search(query: "x", count: "5") }
+        assert_raises(SlackMulti::UsageError) { h.read_channel(workspace: "a", channel: "C1", limit: true) }
+        assert_raises(SlackMulti::UsageError) { h.read_thread(workspace: "a", channel: "C1", ts: "1.0", limit: []) }
+        assert_empty @calls
+    end
+
+    def test_id_null_is_a_request_and_missing_id_is_a_notification
+        replies = serve({ jsonrpc: "2.0", id: nil, method: "ping" },
+                        { jsonrpc: "2.0", method: "tools/call", params: 5 },
+                        { jsonrpc: "2.0", method: "nope" })
+        assert_equal [{ "jsonrpc" => "2.0", "id" => nil, "result" => {} }], replies
+    end
+
+    def test_initialize_negotiates_the_protocol_version
+        replies = serve({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1999-01-01" } },
+                        { jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: 7 } },
+                        { jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+                        { jsonrpc: "2.0", id: 4, method: "initialize", params: {} })
+        assert_equal %w[2025-06-18 2025-06-18 2025-03-26 2025-06-18], replies.map { |r| r["result"]["protocolVersion"] }
+    end
+
+    def test_is_error_when_every_workspace_in_a_fan_out_failed
+        replies = serve(call(1, "search", { query: "x" }), call(2, "list_workspaces", {}), hub: hub(tokens: {}))
+        assert_equal [true, true], replies.map { |r| r["result"]["isError"] }
+        replies = serve(call(1, "search", { query: "x" }), hub: hub(tokens: { "A" => "tok" }))
+        assert_equal false, replies[0]["result"]["isError"], "one workspace still answered"
+    end
+
+    def test_internal_error_is_generic_and_logged_without_killing_the_server
+        boom = Object.new
+        def boom.list_workspaces = raise(NoMethodError, "secret-ish detail xoxp-123")
+        log = StringIO.new
+        replies = serve(call(1, "list_workspaces", {}), hub: boom, log: log)
+        assert_equal(-32603, error_code(replies[0]))
+        assert_equal 1, replies[0]["id"]
+        refute_match(/xoxp|secret|NoMethodError|\.rb:/, JSON.generate(replies[0]))
+        assert_match(/NoMethodError/, log.string)
     end
 end
