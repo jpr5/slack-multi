@@ -4,3 +4,4 @@ workspaces.yml
 .env
 .env.*
 workspaces.yaml
+*.local.yaml
