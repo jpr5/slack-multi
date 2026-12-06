@@ -145,7 +145,7 @@ module SlackMulti
                     next
                 end
                 reply = respond(line)
-                write(reply) if reply
+                write_safely(reply) if reply
             end
         end
 
@@ -294,10 +294,12 @@ module SlackMulti
             { jsonrpc: "2.0", id: id, error: { code: code, message: message } }
         end
 
-        # An id must be something JSON can encode back: a string, an integer, a
-        # finite number, or null. 1e400 parses as Infinity, which cannot be encoded.
+        # An id must be something JSON can encode back: a valid UTF-8 string, an
+        # integer, a finite number, or null. 1e400 parses as Infinity, and the escape
+        # "\udc00" (a lone surrogate) parses to bytes that are not valid UTF-8; JSON
+        # cannot encode either.
         def valid_id?(id)
-            id.nil? || id.is_a?(String) || id.is_a?(Integer) || (id.is_a?(Float) && id.finite?)
+            id.nil? || (id.is_a?(String) && id.valid_encoding?) || id.is_a?(Integer) || (id.is_a?(Float) && id.finite?)
         end
 
         # The client gets only "internal error". The log gets the class and the first
@@ -307,6 +309,17 @@ module SlackMulti
             @log.puts("slack-multi: internal error: #{err.class} (#{Array(err.backtrace).first(3).join(" <- ")})")
         end
 
+        # The last guard of the loop: a reply that fails to write is logged (class and
+        # location only) and dropped, and the next request is read. A closed output
+        # (a broken pipe) still ends the server.
+        def write_safely(obj)
+            write(obj)
+        rescue IOError, SystemCallError
+            raise
+        rescue StandardError => e
+            log_internal(e)
+        end
+
         # A batch reply (an Array) is encoded one reply at a time, so one reply that
         # cannot be encoded spoils only its own entry.
         def write(obj)
@@ -314,14 +327,19 @@ module SlackMulti
             @out.write(line + "\n")
         end
 
-        # The fallback keeps the reply's id only if that id itself encodes, so the
-        # fallback can never raise.
+        # A reply that cannot be encoded becomes an internal error that keeps the
+        # reply's id. If that id cannot be encoded either, the error has a null id,
+        # which always encodes.
         def encode(reply)
             JSON.generate(reply)
-        rescue JSON::GeneratorError => e
+        rescue JSON::GeneratorError, EncodingError => e
             log_internal(e)
             id = reply.is_a?(Hash) ? reply[:id] : nil
-            JSON.generate(error_reply(valid_id?(id) ? id : nil, -32603, "internal error"))
+            begin
+                JSON.generate(error_reply(valid_id?(id) ? id : nil, -32603, "internal error"))
+            rescue JSON::GeneratorError, EncodingError
+                JSON.generate(error_reply(nil, -32603, "internal error"))
+            end
         end
     end
 end
