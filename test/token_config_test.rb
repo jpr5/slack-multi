@@ -36,6 +36,7 @@ class TokenResolverSafetyTest < Minitest::Test
     def test_token_shaped_program_name_is_not_echoed
         e = assert_raises(SlackMulti::TokenError) { SlackMulti::TokenResolver.new.fetch("command" => [FAKE_TOKEN]) }
         refute_match(/#{FAKE_TOKEN}/, e.message)
+        assert_match(/\(redacted\) not found or not executable/, e.message)
     end
 
     def test_env_name_that_is_a_token_is_refused_without_echo
@@ -58,11 +59,17 @@ class TokenResolverSafetyTest < Minitest::Test
             assert_operator elapsed, :<, 5
             grandchild = File.read(pidfile).to_i
             assert_operator grandchild, :>, 0
-            alive = begin
-                Process.kill(0, grandchild)
-                true
-            rescue Errno::ESRCH
-                false
+            # The killed grandchild is reaped by init, not by us, so it can linger
+            # as a zombie for a moment. Wait up to 1 s for it to disappear.
+            gone_by = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+            alive = true
+            while alive && Process.clock_gettime(Process::CLOCK_MONOTONIC) < gone_by
+                begin
+                    Process.kill(0, grandchild)
+                    sleep 0.02
+                rescue Errno::ESRCH
+                    alive = false
+                end
             end
             refute alive, "the background sleep in the command's process group was killed"
         end
