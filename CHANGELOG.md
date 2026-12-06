@@ -7,15 +7,16 @@ Breaking changes:
 - Every `channel` argument takes only a conversation ID (`C...`, `G...` or `D...`,
   upper case). Channel names and user IDs are refused.
 - `blocked_channels` entries must be conversation IDs. A name, user ID, lower-case
-  value, or non-list is now a config error.
+  value, or non-list (including `blocked_channels:` with no value) is now a config
+  error.
 - `search` reports `returned` per workspace (matches returned after blocked channels
   are removed). `total` and `blocked_dropped` are gone.
 - `search` drops a match that does not name its channel by conversation ID, because
   it cannot be checked against `blocked_channels`.
 - The config is checked more strictly at start. A bad config prints an error that
   names the file and exits with status 1. Refused:
-  - a key or value anywhere in the file, at any depth, that looks like a Slack token
-    (the error does not show it);
+  - a key, value or comment anywhere in the file, in any YAML document, that looks
+    like a Slack token (the error does not show it);
   - YAML tags;
   - an unknown key, at the top level or in a workspace entry (so a misspelled
     `blocked_channel` is an error);

@@ -197,8 +197,9 @@ Each workspace's `token` has exactly one of `env`, `command`, or `op`:
 - `account` is allowed only with `op`. It must be a string with no spaces that does
   not start with `-`.
 
-A token value anywhere in the file is refused: any key or value, at any depth, that
-looks like `xoxp-...`, `xoxb-...`, `xapp-...` and so on. The error does not show it.
+A token value anywhere in the file is refused: any key, value or comment, in any YAML
+document, that looks like `xoxp-...`, `xoxb-...`, `xapp-...` and so on. The error does
+not show it.
 
 The resolved token must be one word. A source that prints more than one line, or a
 value with spaces or control characters in it, is refused, and the value is not shown.
@@ -223,12 +224,13 @@ server never logs a token or puts one in an error message.
 
 `blocked_channels` lists conversation IDs (`C...`, `G...` or `D...`, upper case) that
 no tool may touch. Each entry is checked when the config loads: a channel name, a user
-ID, a lower-case value, or anything that is not a list is an error, because an entry
-that matches nothing would block nothing. Matching ignores surrounding spaces and case.
-The read and write tools refuse a blocked channel, and `search` drops its matches
-without saying how many. After `send_message` posts, the server also checks the
-channel that Slack reports: if it is blocked, the result is an error that says so
-(the message was posted and must be deleted by hand).
+ID, a lower-case value, or anything that is not a list (including the key with no
+value) is an error, because an entry that matches nothing would block nothing.
+Matching ignores surrounding spaces and case. The read and write tools refuse a
+blocked channel, and `search` drops its matches without saying how many. After
+`send_message` posts, the server also checks the channel that Slack reports: if it is
+blocked, the result is an error that says so (the message was posted and must be
+deleted by hand).
 
 Where the config file is found, first match wins:
 
@@ -250,7 +252,8 @@ The server refuses to start if the file is missing, unreadable, or invalid:
   `blocked_channel` is an error, not a list that blocks nothing);
 - a `team_id` or `domain` that is not a string or an integer;
 - a bad token source (see the rules above);
-- a bad `blocked_channels` entry;
+- a bad `blocked_channels` entry, or a `blocked_channels` key with no value (write
+  `[]` for an empty list);
 - two workspaces that share a name, team ID or domain.
 
 It prints `slack-multi: <file>: <problem>` to stderr and exits with status 1.

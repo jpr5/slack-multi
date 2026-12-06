@@ -91,7 +91,7 @@ class StrictConfigTest < Minitest::Test
     end
 
     def test_token_shaped_yaml_tag_is_not_echoed
-        refused(entry(token: "!ruby/object:#{FAKE} { env: A }"), /YAML tags are not allowed/)
+        refused(entry(token: "!ruby/object:#{FAKE} { env: A }"), /a key or value looks like a Slack token/)
     end
 
     def test_example_config_still_loads

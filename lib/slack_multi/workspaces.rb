@@ -53,11 +53,9 @@ module SlackMulti
 
     def self.load_workspaces(path = config_path)
         data = read_config(path)
-        # The whole document, keys and values at every depth, before any shape check.
-        if token_like?(data)
-            raise ConfigError, "#{path}: a key or value looks like a Slack token; " \
-                               "the config says where a token comes from (env, command or op), never the token itself"
-        end
+        # The parsed document, keys and values at every depth, before any shape check.
+        # This catches a token spelled with YAML escapes, which the raw scan cannot see.
+        raise token_error(path) if token_like?(data)
         raise ConfigError, "#{path}: the top level must be a mapping with a 'workspaces' list" unless data.is_a?(Hash)
         list = data["workspaces"]
         raise ConfigError, "#{path}: missing 'workspaces' list" unless list.is_a?(Array)
@@ -87,7 +85,7 @@ module SlackMulti
                 team_id: w["team_id"]&.to_s,
                 domain: w["domain"]&.to_s,
                 token: token,
-                blocked_channels: parse_blocked_channels(path, name, w["blocked_channels"]),
+                blocked_channels: parse_blocked_channels(path, name, w["blocked_channels"], w.key?("blocked_channels")),
             )
         end.tap { |all| check_unique_keys(path, all) }
     end
@@ -96,8 +94,14 @@ module SlackMulti
     # because a list that matches nothing would block nothing without saying so.
     # Lower-case entries are refused rather than upcased: Slack IDs are upper-case,
     # and a lower-case word cannot be told apart from a channel name.
-    def self.parse_blocked_channels(path, name, raw)
-        return [] if raw.nil?
+    # A key with no value (`blocked_channels:`) reads as null and is refused too; an
+    # empty blocklist must be written as [].
+    def self.parse_blocked_channels(path, name, raw, present)
+        return [] if raw.nil? && !present
+        if raw.nil?
+            raise ConfigError, "#{path}: workspace #{name}: blocked_channels must be a list of channel IDs, " \
+                               "got nothing (write [] for an empty list)"
+        end
         unless raw.is_a?(Array)
             raise ConfigError, "#{path}: workspace #{name}: blocked_channels must be a list of channel IDs, got #{raw.class}"
         end
@@ -128,9 +132,16 @@ module SlackMulti
     end
     private_class_method :key_label
 
+    # The raw bytes are scanned for a token before parsing, so a token in a comment, in
+    # a second YAML document, or under a duplicate key (YAML keeps only the last) is
+    # still refused. The parser then reads the same bytes.
+    RAW_TOKEN_PATTERN = Regexp.new(TOKEN_PATTERN.source.b, TOKEN_PATTERN.options)
+
     def self.read_config(path)
         warn_if_writable(path)
-        YAML.safe_load_file(path) || {}
+        raw = File.binread(path)
+        raise token_error(path) if raw.match?(RAW_TOKEN_PATTERN)
+        YAML.safe_load(raw.force_encoding(Encoding::UTF_8), filename: path) || {}
     rescue Errno::ENOENT
         raise ConfigError, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
     rescue SystemCallError => e
@@ -140,6 +151,12 @@ module SlackMulti
     rescue Psych::Exception => e
         raise ConfigError, "#{path}: invalid YAML: #{yaml_detail(e.message.sub(/\A\(.*?\): /, ""))}"
     end
+
+    def self.token_error(path)
+        ConfigError.new("#{path}: a key or value looks like a Slack token; " \
+                        "the config says where a token comes from (env, command or op), never the token itself")
+    end
+    private_class_method :token_error
 
     # Psych quotes tag and alias names from the file in its messages; a token-shaped
     # one is dropped rather than echoed.
