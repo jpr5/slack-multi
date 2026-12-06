@@ -13,6 +13,11 @@ module SlackMulti
     # (U..., W...) are not conversation IDs.
     CONVERSATION_ID = /\A[CGD][A-Z0-9]+\z/
 
+    # An `op read` reference: the op:// scheme and something after it.
+    OP_REF_PATTERN = %r{\Aop://\S}
+    # A 1Password account (sign-in address, email or ID): no whitespace, no leading "-".
+    OP_ACCOUNT_PATTERN = /\A[^\s-]\S*\z/
+
     Workspace = Struct.new(:name, :team_id, :domain, :token, :blocked_channels, keyword_init: true) do
         # Strips whitespace and folds case on both sides, so a variant of a blocked
         # ID never counts as a different channel.
@@ -40,20 +45,39 @@ module SlackMulti
 
     # The config file lives outside the repo. It names each workspace and says where
     # its token comes from; it never holds a token value, and the loader refuses one.
+    # Every key a workspace entry may have, and every top-level key. Anything else is
+    # refused, so a misspelled key (blocked_channel) fails loudly instead of being
+    # ignored.
+    WORKSPACE_KEYS = %w[name team_id domain token blocked_channels].freeze
+    TOP_LEVEL_KEYS = %w[workspaces].freeze
+
     def self.load_workspaces(path = config_path)
         data = read_config(path)
+        # The whole document, keys and values at every depth, before any shape check.
+        if token_like?(data)
+            raise ConfigError, "#{path}: a key or value looks like a Slack token; " \
+                               "the config says where a token comes from (env, command or op), never the token itself"
+        end
         raise ConfigError, "#{path}: the top level must be a mapping with a 'workspaces' list" unless data.is_a?(Hash)
         list = data["workspaces"]
         raise ConfigError, "#{path}: missing 'workspaces' list" unless list.is_a?(Array)
+        unknown = data.keys.find { |k| !TOP_LEVEL_KEYS.include?(k) }
+        raise ConfigError, "#{path}: unknown top-level key '#{key_label(unknown)}' (want only workspaces)" unless unknown.nil?
+        raise ConfigError, "#{path}: no workspaces configured (the 'workspaces' list is empty)" if list.empty?
         list.each_with_index.map do |w, i|
             raise ConfigError, "#{path}: workspace #{i + 1} is not a mapping" unless w.is_a?(Hash)
-            if token_like?(w)
-                raise ConfigError, "#{path}: workspace #{i + 1}: a value looks like a Slack token; " \
-                                   "the config says where a token comes from (env, command or op), never the token itself"
-            end
             name = w["name"]
             raise ConfigError, "#{path}: workspace #{i + 1} is missing 'name'" if name.nil? || name.to_s.strip.empty?
             raise ConfigError, "#{path}: workspace #{i + 1}: 'name' must be a string" unless name.is_a?(String) || name.is_a?(Integer)
+            unknown = w.keys.find { |k| !WORKSPACE_KEYS.include?(k) }
+            unless unknown.nil?
+                raise ConfigError, "#{path}: workspace #{name}: unknown key '#{key_label(unknown)}' " \
+                                   "(want #{WORKSPACE_KEYS.join(", ")})"
+            end
+            %w[team_id domain].each do |field|
+                next if w[field].nil? || w[field].is_a?(String) || w[field].is_a?(Integer)
+                raise ConfigError, "#{path}: workspace #{name}: '#{field}' must be a string, got #{w[field].class}"
+            end
             token = w["token"]
             raise ConfigError, "#{path}: workspace #{name} needs a 'token' source (env, command or op)" unless token.is_a?(Hash)
             problem = token_source_problem(token)
@@ -96,6 +120,14 @@ module SlackMulti
         end
     end
 
+    # A key for an error message: one line, at most 40 characters. The caller has
+    # already refused token-shaped keys, so this never echoes a token.
+    def self.key_label(key)
+        label = key.to_s.gsub(/[[:cntrl:]]/, "?")
+        label.length > 40 ? "#{label[0, 40]}..." : label
+    end
+    private_class_method :key_label
+
     def self.read_config(path)
         warn_if_writable(path)
         YAML.safe_load_file(path) || {}
@@ -104,10 +136,17 @@ module SlackMulti
     rescue SystemCallError => e
         raise ConfigError, "#{path}: cannot read config: #{e.class.name.split("::").last}"
     rescue Psych::DisallowedClass => e
-        raise ConfigError, "#{path}: YAML tags are not allowed (#{e.message})"
+        raise ConfigError, "#{path}: YAML tags are not allowed (#{yaml_detail(e.message)})"
     rescue Psych::Exception => e
-        raise ConfigError, "#{path}: invalid YAML: #{e.message.sub(/\A\(.*?\): /, "")}"
+        raise ConfigError, "#{path}: invalid YAML: #{yaml_detail(e.message.sub(/\A\(.*?\): /, ""))}"
     end
+
+    # Psych quotes tag and alias names from the file in its messages; a token-shaped
+    # one is dropped rather than echoed.
+    def self.yaml_detail(message)
+        message.match?(TOKEN_PATTERN) ? "the detail looks like a Slack token and is not shown" : message.lines.first.to_s.chomp
+    end
+    private_class_method :yaml_detail
     private_class_method :read_config
 
     def self.warn_if_writable(path)
@@ -143,11 +182,14 @@ module SlackMulti
                  (value.is_a?(Array) && !value.empty? && value.all? { |a| a.is_a?(String) || a.is_a?(Numeric) })
             return "command must be a non-empty string or a list of strings" unless ok
         when "op"
-            return "op must be an op:// reference string" unless value.is_a?(String) && !value.strip.empty?
+            # `op read <ref>`: a value starting with "-" would be read as an option.
+            return "op must be an op:// reference string (op://vault/item/field)" unless value.is_a?(String) && value.match?(OP_REF_PATTERN)
         end
         account = token.find { |k, _| k.to_s == "account" }&.last
         return "account is used only with op" if keys.include?("account") && sources.first != "op"
-        return "account must be a string" if keys.include?("account") && !account.is_a?(String)
+        if keys.include?("account") && !(account.is_a?(String) && account.match?(OP_ACCOUNT_PATTERN))
+            return "account must be a string without spaces that does not start with '-' (e.g. my.1password.com)"
+        end
         nil
     end
     private_class_method :token_source_problem
