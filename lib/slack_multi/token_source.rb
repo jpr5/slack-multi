@@ -15,7 +15,8 @@ module SlackMulti
     #   command: [argv...] or "str"   run it; stdout is the token (string form runs via sh -c)
     #   op:      op://vault/item/fld  run `op read <ref>` (optional `account:` adds --account)
     # A resolved token is cached for the life of the process, so each source runs once
-    # (one 1Password prompt, not one per call). Failures are not cached.
+    # (one 1Password prompt, not one per call). Failures are not cached. The hub calls
+    # forget when Slack rejects a token, so a rotated token is picked up without a restart.
     # Commands are killed (with their whole process group) after `timeout` seconds.
     # Token values and command output are never logged or put in error messages.
     class TokenResolver
@@ -37,6 +38,15 @@ module SlackMulti
             spec = (spec || {}).transform_keys(&:to_s)
             @lock.synchronize do
                 @cache[spec] ||= resolve(spec)
+            end
+        end
+
+        # Drops a cached token so the next fetch resolves it again. Only drops it if it
+        # is still the given token, so a token another thread just refreshed stays.
+        def forget(spec, token)
+            spec = (spec || {}).transform_keys(&:to_s)
+            @lock.synchronize do
+                @cache.delete(spec) if @cache[spec] == token
             end
         end
 

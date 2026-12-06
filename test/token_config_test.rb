@@ -224,3 +224,110 @@ class BinConfigErrorTest < Minitest::Test
         end
     end
 end
+
+# A Slack stand-in that accepts only the tokens in `valid`; any other token gets `error`.
+class RotatingSlack
+    attr_reader :calls
+
+    def initialize(valid, error: "token_revoked")
+        @valid = valid
+        @error = error
+        @calls = []
+    end
+
+    def client(token)
+        slack = self
+        Object.new.tap do |c|
+            c.define_singleton_method(:call) do |method, _params = {}|
+                slack.calls << [token, method]
+                raise SlackMulti::SlackError, "#{method}: #{slack.error_for(token)}" unless slack.valid?(token)
+                { "ok" => true, "team" => "T", "channel" => "C1", "ts" => "1.0", "permalink" => "https://x/p1" }
+            end
+        end
+    end
+
+    def valid?(token) = @valid.include?(token)
+    def error_for(_token) = @error
+    def rotate!(valid) = @valid.replace(valid)
+end
+
+class AuthRetryTest < Minitest::Test
+    def hub(env, slack)
+        ws = SlackMulti::Workspace.new(name: "a", token: { "env" => "SLACK_A" }, blocked_channels: [])
+        SlackMulti::Hub.new(workspaces: [ws], token_resolver: SlackMulti::TokenResolver.new(env: env),
+                            client_factory: ->(t) { slack.client(t) })
+    end
+
+    %w[invalid_auth token_revoked token_expired].each do |code|
+        define_method("test_rotated_token_is_picked_up_after_#{code}") do
+            env = { "SLACK_A" => "tok-old" }
+            slack = RotatingSlack.new(["tok-old"], error: code)
+            h = hub(env, slack)
+            assert h.list_workspaces[:workspaces].first[:ok]
+            env["SLACK_A"] = "tok-new"
+            slack.rotate!(["tok-new"])
+            r = h.list_workspaces[:workspaces].first
+            assert r[:ok], r[:error]
+            assert_equal [%w[tok-old auth.test], %w[tok-old auth.test], %w[tok-new auth.test]], slack.calls
+            h.list_workspaces
+            assert_equal %w[tok-new auth.test], slack.calls.last, "the new token is cached"
+            assert_equal 4, slack.calls.size
+        end
+    end
+
+    def test_unchanged_token_is_not_retried
+        env = { "SLACK_A" => "tok-old" }
+        slack = RotatingSlack.new([])
+        r = hub(env, slack).list_workspaces[:workspaces].first
+        refute r[:ok]
+        assert_match(/token_revoked/, r[:error])
+        assert_equal 1, slack.calls.size
+    end
+
+    def test_retry_happens_once
+        env = { "SLACK_A" => "tok-1" }
+        slack = RotatingSlack.new([])
+        h = hub(env, slack)
+        h.list_workspaces
+        env["SLACK_A"] = "tok-2"
+        r = h.list_workspaces[:workspaces].first
+        refute r[:ok]
+        assert_equal [%w[tok-1 auth.test], %w[tok-1 auth.test], %w[tok-2 auth.test]], slack.calls
+    end
+
+    def test_other_slack_errors_keep_the_cached_token
+        env = { "SLACK_A" => "tok-old" }
+        slack = RotatingSlack.new(["tok-old"])
+        h = hub(env, slack)
+        h.list_workspaces
+        slack.rotate!([])
+        slack.define_singleton_method(:error_for) { |_t| "channel_not_found" }
+        env["SLACK_A"] = "tok-new"
+        refute h.list_workspaces[:workspaces].first[:ok]
+        assert_equal %w[tok-old auth.test], slack.calls.last
+        assert_equal 2, slack.calls.size
+    end
+
+    def test_send_message_is_retried_after_a_rejected_post
+        env = { "SLACK_A" => "tok-old" }
+        slack = RotatingSlack.new(["tok-old"])
+        h = hub(env, slack)
+        h.list_workspaces
+        env["SLACK_A"] = "tok-new"
+        slack.rotate!(["tok-new"])
+        r = h.send_message(workspace: "a", channel: "C1", text: "hi")
+        assert_equal "https://x/p1", r[:permalink]
+        posts = slack.calls.select { |c| c[1] == "chat.postMessage" }
+        assert_equal [%w[tok-old chat.postMessage], %w[tok-new chat.postMessage]], posts
+    end
+end
+
+class SlackClientRedactionTest < Minitest::Test
+    def test_inspect_and_to_s_hide_the_token
+        c = SlackMulti::SlackClient.new(FAKE_TOKEN)
+        refute_match(/#{FAKE_TOKEN}/, c.inspect)
+        refute_match(/#{FAKE_TOKEN}/, c.to_s)
+        refute_match(/#{FAKE_TOKEN}/, [c].inspect)
+        assert_match(/SlackClient/, c.inspect)
+    end
+end
