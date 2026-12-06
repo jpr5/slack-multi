@@ -124,7 +124,8 @@ module SlackMulti
         def run_with_timeout(*argv)
             out_r, out_w = IO.pipe
             err_r, err_w = IO.pipe
-            pid = Process.spawn(*argv, in: File::NULL, out: out_w, err: err_w, pgroup: true)
+            # [cmd, argv0] form: even a one-element list is exec'd directly, never via a shell.
+            pid = Process.spawn([argv[0], argv[0]], *argv[1..], in: File::NULL, out: out_w, err: err_w, pgroup: true)
             out_w.close
             err_w.close
             readers = [out_r, err_r].map { |io| Thread.new { io.read } }

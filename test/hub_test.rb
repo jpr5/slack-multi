@@ -562,6 +562,7 @@ class McpServerTest < Minitest::Test
         assert_equal 1, replies[0]["id"]
         refute_match(/xoxp|secret|NoMethodError|\.rb:/, JSON.generate(replies[0]))
         assert_match(/NoMethodError/, log.string)
+        refute_match(/#{["xo", "xp"].join}|secret-ish/, log.string)
     end
 end
 

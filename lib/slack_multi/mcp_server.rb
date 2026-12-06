@@ -177,7 +177,7 @@ module SlackMulti
             return error_reply(nil, -32600, "invalid request: expected a JSON object") unless msg.is_a?(Hash)
             return nil unless msg.key?("id") # notification: none are acted on and none get a reply
             id = msg["id"]
-            return error_reply(nil, -32600, "invalid request: id must be a string, number or null") unless id.nil? || id.is_a?(String) || id.is_a?(Numeric)
+            return error_reply(nil, -32600, "invalid request: id must be a string, number or null") unless valid_id?(id)
             { jsonrpc: "2.0", id: id, result: dispatch(msg) }
         rescue RpcError => e
             error_reply(id, e.code, e.message)
@@ -294,9 +294,17 @@ module SlackMulti
             { jsonrpc: "2.0", id: id, error: { code: code, message: message } }
         end
 
-        # The client gets only "internal error"; the class, message and location go to the log.
+        # An id must be something JSON can encode back: a string, an integer, a
+        # finite number, or null. 1e400 parses as Infinity, which cannot be encoded.
+        def valid_id?(id)
+            id.nil? || id.is_a?(String) || id.is_a?(Integer) || (id.is_a?(Float) && id.finite?)
+        end
+
+        # The client gets only "internal error". The log gets the class and the first
+        # backtrace lines, not the message, which can quote a token or a response
+        # body (the same policy as Hub#log_internal).
         def log_internal(err)
-            @log.puts("slack-multi: internal error: #{err.class}: #{err.message} (#{err.backtrace&.first})")
+            @log.puts("slack-multi: internal error: #{err.class} (#{Array(err.backtrace).first(3).join(" <- ")})")
         end
 
         # A batch reply (an Array) is encoded one reply at a time, so one reply that
@@ -306,11 +314,14 @@ module SlackMulti
             @out.write(line + "\n")
         end
 
+        # The fallback keeps the reply's id only if that id itself encodes, so the
+        # fallback can never raise.
         def encode(reply)
             JSON.generate(reply)
         rescue JSON::GeneratorError => e
             log_internal(e)
-            JSON.generate(error_reply(reply[:id], -32603, "internal error"))
+            id = reply.is_a?(Hash) ? reply[:id] : nil
+            JSON.generate(error_reply(valid_id?(id) ? id : nil, -32603, "internal error"))
         end
     end
 end
