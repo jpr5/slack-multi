@@ -9,6 +9,8 @@ Breaking changes:
 - `blocked_channels` entries must be conversation IDs. A name, user ID, lower-case
   value, or non-list (including `blocked_channels:` with no value) is now a config
   error.
+- A channel in any workspace's `blocked_channels` is blocked through every
+  workspace (Slack Connect and shared channels keep one ID).
 - `search` reports `returned` per workspace (matches returned after blocked channels
   are removed). `total` and `blocked_dropped` are gone.
 - `search` drops a match that does not name its channel by conversation ID, because

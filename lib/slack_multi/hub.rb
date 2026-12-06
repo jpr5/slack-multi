@@ -34,6 +34,15 @@ module SlackMulti
             @clock = clock
             @rejected = {}
             @rejected_lock = Mutex.new
+            # Slack conversation IDs are global: a Slack Connect or shared channel
+            # keeps one ID in every workspace that has it. So an ID blocked in any
+            # workspace is blocked in all of them. Maps each blocked ID (folded the
+            # same way as Workspace#blocked?) to the first workspace that lists it.
+            @blocked = {}
+            @workspaces.each do |w|
+                (w.blocked_channels || []).each { |b| @blocked[b.to_s.strip.upcase] ||= w.name }
+            end
+            @blocked.freeze
         end
 
         # Fixed and short, as for SlackClient: no token is shown. pp uses it too.
@@ -61,7 +70,7 @@ module SlackMulti
                 # be checked against the blocklist, so it is dropped (fail closed).
                 kept = msgs.select do |m|
                     id = m.is_a?(Hash) && m["channel"].is_a?(Hash) ? m["channel"]["id"] : nil
-                    id.is_a?(String) && id.match?(CONVERSATION_ID) && !ws.blocked?(id)
+                    id.is_a?(String) && id.match?(CONVERSATION_ID) && !blocked?(id)
                 end
                 # Only the number of matches returned is reported. Slack's own total
                 # counts hits in blocked channels (on every page, not just this one),
@@ -137,7 +146,7 @@ module SlackMulti
                 posted = { channel: body["channel"] || channel, ts: body["ts"], thread_ts: thread_ts }
                 # Defense in depth: if Slack put the message in a blocked channel
                 # anyway, say so plainly (the post has happened) and look up nothing more.
-                if ws.blocked?(posted[:channel])
+                if blocked?(posted[:channel])
                     next posted.merge(ok: false, error: "Slack posted the message to #{posted[:channel]}, " \
                                          "which is blocked by config; delete it by hand").compact
                 end
@@ -201,8 +210,15 @@ module SlackMulti
                 raise UsageError, "channel #{channel.inspect} is not a conversation ID (C..., G... or D..., upper-case); " \
                                   "channel names and user IDs are not accepted, use the channel or DM ID"
             end
-            raise UsageError, "channel #{id} in #{ws.name} is blocked by config" if ws.blocked?(id)
+            if (owner = @blocked[id.upcase])
+                raise UsageError, "channel #{id} in #{owner} is blocked by config"
+            end
             id
+        end
+
+        # True if any configured workspace blocks the ID (see initialize).
+        def blocked?(channel_id)
+            @blocked.key?(channel_id.to_s.strip.upcase)
         end
 
         # The Slack error codes that make the hub read the token again: invalid_auth,
