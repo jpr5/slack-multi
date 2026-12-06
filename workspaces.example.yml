@@ -1,0 +1,20 @@
+# Copy to ~/.config/slack-multi/workspaces.yml (or point SLACK_MULTI_CONFIG at it).
+# Each workspace says WHERE its user token comes from. Never put a token value here.
+workspaces:
+  - name: work                 # what you pass as `workspace` to the read tools
+    team_id: TXXXXXXXXXX       # optional; also accepted as a workspace key
+    domain: example-work       # optional; the <domain>.slack.com subdomain
+    token:
+      env: SLACK_TOKEN_WORK    # read from an environment variable
+
+  - name: side-project
+    token:
+      # any command that prints the token on stdout (argv form, no shell)
+      command: [security, find-generic-password, -s, slack-multi-side-project, -w]
+
+  - name: club
+    token:
+      op: "op://Example Vault/Example Slack Token/credential"   # 1Password CLI `op read`
+      account: example.1password.com                           # optional
+    # Channels/DMs this server must never return or read (search hits are dropped).
+    blocked_channels: [DXXXXXXXXXX]

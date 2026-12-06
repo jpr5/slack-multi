@@ -1,0 +1,154 @@
+# frozen_string_literal: true
+
+require_relative "slack_client"
+require_relative "token_source"
+require_relative "workspaces"
+
+module SlackMulti
+    class UsageError < StandardError; end
+
+    # Fans read calls out across every configured workspace and tags each result
+    # with the workspace it came from. A workspace that fails (missing or revoked
+    # token, Slack error) yields a per-workspace error entry; it never fails the call.
+    class Hub
+        attr_reader :workspaces
+
+        def initialize(workspaces:, token_resolver: TokenResolver.new,
+                       client_factory: ->(token) { SlackClient.new(token) })
+            @workspaces = workspaces
+            @token_resolver = token_resolver
+            @client_factory = client_factory
+        end
+
+        def search(query:, count: 20, sort: "timestamp", sort_dir: "desc", workspaces: nil)
+            raise UsageError, "query is required" if query.to_s.strip.empty?
+            count = count.to_i.clamp(1, 100)
+            targets = workspaces ? Array(workspaces).map { |w| find_workspace(w) } : @workspaces
+            per = fan_out(targets) do |ws, client|
+                body = client.call("search.messages", query: query, count: count, sort: sort, sort_dir: sort_dir)
+                msgs = body.dig("messages", "matches") || []
+                kept = msgs.reject { |m| ws.blocked?(m.dig("channel", "id")) }
+                {
+                    total: body.dig("messages", "total") || msgs.size,
+                    matches: kept.map { |m| tag_search_match(ws, m) },
+                    blocked_dropped: msgs.size - kept.size,
+                }
+            end
+            matches = per.flat_map { |r| r.delete(:matches) || [] }
+            matches.sort_by! { |m| m[:ts].to_f }
+            matches.reverse! unless sort_dir.to_s == "asc"
+            { query: query, workspaces: per, matches: matches }
+        end
+
+        def read_channel(workspace:, channel:, oldest: nil, latest: nil, limit: 50)
+            ws = find_workspace(workspace)
+            guard!(ws, channel)
+            one(ws) do |client|
+                body = client.call("conversations.history", channel: channel, oldest: oldest,
+                                                             latest: latest, limit: limit.to_i.clamp(1, 200))
+                { channel: channel, has_more: body["has_more"],
+                  messages: (body["messages"] || []).map { |m| tag_message(ws, channel, m) } }
+            end
+        end
+
+        def read_thread(workspace:, channel:, ts:, oldest: nil, limit: 100)
+            raise UsageError, "ts is required" if ts.to_s.empty?
+            ws = find_workspace(workspace)
+            guard!(ws, channel)
+            one(ws) do |client|
+                body = client.call("conversations.replies", channel: channel, ts: ts, oldest: oldest,
+                                                             limit: limit.to_i.clamp(1, 200))
+                { channel: channel, thread_ts: ts, has_more: body["has_more"],
+                  messages: (body["messages"] || []).map { |m| tag_message(ws, channel, m) } }
+            end
+        end
+
+        def get_reactions(workspace:, channel:, ts:)
+            raise UsageError, "ts is required" if ts.to_s.empty?
+            ws = find_workspace(workspace)
+            guard!(ws, channel)
+            one(ws) do |client|
+                body = client.call("reactions.get", channel: channel, timestamp: ts, full: true)
+                msg = body["message"] || {}
+                { channel: channel, ts: ts,
+                  reactions: (msg["reactions"] || []).map { |r| { name: r["name"], count: r["count"], users: r["users"] } } }
+            end
+        end
+
+        def list_workspaces
+            per = fan_out(@workspaces) do |_ws, client|
+                body = client.call("auth.test")
+                { team: body["team"], team_id: body["team_id"], user: body["user"], user_id: body["user_id"], url: body["url"] }
+            end
+            { workspaces: per }
+        end
+
+        def find_workspace(key)
+            k = key.to_s.downcase
+            ws = @workspaces.find { |w| [w.name, w.team_id, w.domain].compact.map(&:downcase).include?(k) }
+            raise UsageError, "unknown workspace '#{key}' (have: #{@workspaces.map(&:name).join(", ")})" unless ws
+            ws
+        end
+
+        private
+
+        def guard!(ws, channel)
+            raise UsageError, "channel is required" if channel.to_s.empty?
+            raise UsageError, "channel #{channel} in #{ws.name} is blocked by config" if ws.blocked?(channel)
+        end
+
+        def client_for(ws)
+            @client_factory.call(@token_resolver.fetch(ws.token))
+        end
+
+        def fan_out(targets)
+            threads = targets.map do |ws|
+                Thread.new do
+                    base = { workspace: ws.name }
+                    begin
+                        base.merge(ok: true).merge(yield(ws, client_for(ws)))
+                    rescue TokenError, SlackError, SystemCallError, Timeout::Error, IOError, SocketError => e
+                        base.merge(ok: false, error: e.message)
+                    end
+                end
+            end
+            threads.map(&:value)
+        end
+
+        def one(ws, &blk)
+            fan_out([ws]) { |_w, client| blk.call(client) }.first
+        end
+
+        def tag_search_match(ws, m)
+            {
+                workspace: ws.name,
+                channel_id: m.dig("channel", "id"),
+                channel_name: m.dig("channel", "name"),
+                ts: m["ts"],
+                thread_ts: thread_ts_from(m["permalink"]),
+                user: m["user"],
+                username: m["username"],
+                text: m["text"],
+                permalink: m["permalink"],
+            }.compact
+        end
+
+        def tag_message(ws, channel, m)
+            {
+                workspace: ws.name,
+                channel_id: channel,
+                ts: m["ts"],
+                thread_ts: m["thread_ts"],
+                reply_count: m["reply_count"],
+                user: m["user"] || m["bot_id"],
+                text: m["text"],
+                reactions: m["reactions"]&.map { |r| { name: r["name"], count: r["count"] } },
+                files: m["files"]&.map { |f| f["name"] },
+            }.compact
+        end
+
+        def thread_ts_from(permalink)
+            permalink.to_s[/[?&]thread_ts=([\d.]+)/, 1]
+        end
+    end
+end

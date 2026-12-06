@@ -1,0 +1,138 @@
+# slack-multi
+
+A small local MCP server (stdio) that reads **all of your Slack workspaces at once**.
+One `search` call fans out to every workspace you configure and tags each result with
+the workspace it came from.
+
+It is read-only. It has no tools that post, react, or change anything in Slack.
+
+## Why
+
+A Slack sign-in (and an OAuth token) covers one workspace. The only exception is an
+Enterprise Grid org, where one token can span the org's workspaces. If you belong to
+several ordinary workspaces (work, a side project, a community), every Slack
+connector you add reaches one of them, and you have to search each one separately.
+
+slack-multi holds one user token per workspace and runs each call against all of them
+in parallel. If a workspace's token is missing or revoked, that workspace returns an
+error entry in the result; the others still answer.
+
+## Tools
+
+| Tool | What it does | Slack method |
+|------|--------------|--------------|
+| `search(query, count?, sort?, sort_dir?, workspaces?)` | Search every workspace (or a subset). Slack search modifiers pass through unchanged: `in:`, `from:`, `before:`/`after:YYYY-MM-DD`, `has:`, `is:thread`, `"phrase"`, `-word`. Results are merged, sorted by time, and tagged with `workspace`. | `search.messages` |
+| `read_channel(workspace, channel, oldest?, latest?, limit?)` | Messages in one channel or DM. | `conversations.history` |
+| `read_thread(workspace, channel, ts, oldest?, limit?)` | A thread's parent and replies. | `conversations.replies` |
+| `get_reactions(workspace, channel, ts)` | Reactions on one message. | `reactions.get` |
+| `list_workspaces()` | Configured workspaces and whether each token works. | `auth.test` |
+
+`workspace` accepts the configured name, the team ID, or the domain.
+
+A search result looks like this (message text shortened):
+
+```json
+{
+  "query": "launch after:2026-11-25",
+  "workspaces": [
+    { "workspace": "work", "ok": true, "total": 42, "blocked_dropped": 0 },
+    { "workspace": "side-project", "ok": true, "total": 3, "blocked_dropped": 0 },
+    { "workspace": "club", "ok": false, "error": "search.messages: token_revoked" }
+  ],
+  "matches": [
+    { "workspace": "side-project", "channel_id": "C...", "channel_name": "general",
+      "ts": "1796500000.000100", "username": "sam", "text": "...", "permalink": "https://..." }
+  ]
+}
+```
+
+## Requirements
+
+- Ruby 3.1 or newer. No gems are needed (standard library only).
+- One Slack app installed in each workspace (below).
+
+## Create the Slack app (once per workspace)
+
+Use the included manifest, [`slack-app-manifest.json`](slack-app-manifest.json). It asks
+for these **user** scopes only, all read-only:
+
+| Scope | Used for |
+|-------|----------|
+| `search:read` | `search` |
+| `channels:history` | public channels |
+| `groups:history` | private channels |
+| `im:history` | DMs |
+| `mpim:history` | group DMs |
+| `reactions:read` | `get_reactions` |
+| `users:read` | user lookups |
+
+For each workspace:
+
+1. Open <https://api.slack.com/apps> while signed in to that workspace.
+2. Click **Create New App**, then **From a manifest** (it may be labeled **Paste a manifest**).
+3. Pick the workspace, paste the manifest, then click **Next** and **Create**.
+4. Click **Install to Workspace** and **Allow**.
+5. Open **OAuth & Permissions** and copy the **User OAuth Token** (it starts with `xoxp-`).
+6. Store the token somewhere safe: a password manager, the macOS Keychain, or an
+   environment variable. Do not put it in the config file.
+
+The redirect URL in the manifest is never used by this flow. Slack wants one to be
+present. If a workspace admin must approve apps, step 4 sends them a request instead.
+
+## Configure
+
+Copy [`workspaces.example.yml`](workspaces.example.yml) to
+`~/.config/slack-multi/workspaces.yml` (or set `SLACK_MULTI_CONFIG` to another path).
+The file says where each token comes from. It never holds a token value, and the
+loader refuses one.
+
+Token sources, one per workspace:
+
+```yaml
+token:
+  env: SLACK_TOKEN_WORK                      # environment variable
+
+token:
+  command: [security, find-generic-password, -s, slack-work, -w]   # stdout is the token
+  # A string runs through /bin/sh -c; a list runs without a shell.
+
+token:
+  op: "op://Vault/Item/credential"           # 1Password CLI: op read <ref>
+  account: example.1password.com             # optional
+```
+
+Tokens are read when each call runs, so a rotated token is picked up without a
+restart. The server never logs a token or puts one in an error message.
+
+`blocked_channels` lists channel or DM IDs the server must never return. Search hits
+from those channels are dropped (the per-workspace `blocked_dropped` count shows how
+many), and the read tools refuse them.
+
+## Register with Claude Code
+
+```sh
+claude mcp add --scope user slack-multi -- ruby /path/to/slack-multi/bin/slack-multi-mcp
+```
+
+Check it:
+
+```sh
+claude mcp get slack-multi
+```
+
+Start a new Claude Code session after you register it. The tools appear as
+`mcp__slack-multi__search` and so on. Any other MCP client that can start a stdio
+server works the same way.
+
+## Tests
+
+```sh
+rake test        # or: ruby -Ilib test/hub_test.rb
+```
+
+The tests cover the fan-out, workspace tagging, per-workspace errors, blocked channels,
+the token sources, config loading, and the MCP protocol handling.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

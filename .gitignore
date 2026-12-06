@@ -1,0 +1,5 @@
+# Local config holds pointers to your tokens; keep it out of the repo.
+workspaces.yml
+*.local.yml
+.env
+.env.*
