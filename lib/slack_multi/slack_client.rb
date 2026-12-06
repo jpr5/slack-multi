@@ -28,6 +28,12 @@ module SlackMulti
             @sleeper = sleeper
         end
 
+        # The token never shows up in inspect, to_s, or anything that formats the client.
+        def inspect
+            "#<#{self.class.name}>"
+        end
+        alias to_s inspect
+
         # TLS peer verification is always on; it is set here explicitly so no
         # global default can turn it off.
         def http_options

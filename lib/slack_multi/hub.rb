@@ -172,8 +172,24 @@ module SlackMulti
             id
         end
 
-        def client_for(ws)
-            @client_factory.call(@token_resolver.fetch(ws.token))
+        # Slack errors that mean the token itself is no longer good.
+        AUTH_ERRORS = /: (?:invalid_auth|token_revoked|token_expired)\z/
+
+        # Runs the block with a client for ws. If Slack rejects the token, the cached
+        # token is dropped and resolved again; if the source now gives a different
+        # token (it was rotated), the block runs once more with it. A rejected token
+        # means Slack did nothing, so running a write again cannot duplicate it.
+        def with_client(ws)
+            token = @token_resolver.fetch(ws.token)
+            begin
+                yield @client_factory.call(token)
+            rescue SlackError => e
+                raise unless e.message.match?(AUTH_ERRORS) && @token_resolver.respond_to?(:forget)
+                @token_resolver.forget(ws.token, token)
+                fresh = @token_resolver.fetch(ws.token)
+                raise if fresh == token
+                yield @client_factory.call(fresh)
+            end
         end
 
         def fan_out(targets)
@@ -181,7 +197,7 @@ module SlackMulti
                 Thread.new do
                     base = { workspace: ws.name }
                     begin
-                        base.merge(ok: true).merge(yield(ws, client_for(ws)))
+                        base.merge(ok: true).merge(with_client(ws) { |client| yield(ws, client) })
                     rescue StandardError => e
                         # However one workspace fails, it becomes that workspace's error entry.
                         base.merge(ok: false, error: safe_error(e))

@@ -286,9 +286,11 @@ class TokenResolverTest < Minitest::Test
     end
 
     def test_command_failure_is_token_error_without_value
-        runner = ->(*_argv) { ["", "boom: not warmed\n", Status.new(false, 4)] }
+        runner = ->(*_argv) { ["xoxp-FAKE-0000\n", "boom: xoxp-FAKE-0000\n", Status.new(false, 4)] }
         e = assert_raises(SlackMulti::TokenError) { SlackMulti::TokenResolver.new(runner: runner).fetch("command" => ["x"]) }
-        assert_match(/exit 4.*not warmed/, e.message)
+        refute_match(/xoxp-FAKE-0000/, e.message)
+        refute_match(/boom/, e.message)
+        assert_match(/exit 4/, e.message)
     end
 
     def test_op_source_builds_op_read
