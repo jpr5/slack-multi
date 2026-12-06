@@ -156,7 +156,7 @@ class ConfigSafetyTest < Minitest::Test
         assert_match(/command/, refused("workspaces:\n  - name: a\n    token: { command: [] }\n").message)
         assert_match(/command/, refused("workspaces:\n  - name: a\n    token: { command: [a, [b]] }\n").message)
         assert_match(/op/, refused("workspaces:\n  - name: a\n    token: { op: 1 }\n").message)
-        assert_match(/account/, refused("workspaces:\n  - name: a\n    token: { op: x, account: [b] }\n").message)
+        assert_match(/account/, refused("workspaces:\n  - name: a\n    token: { op: \"op://v/i/f\", account: [b] }\n").message)
     end
 
     def test_malformed_shapes_are_config_errors
