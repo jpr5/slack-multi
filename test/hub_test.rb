@@ -101,7 +101,10 @@ class HubTest < Minitest::Test
         })
         r = hub.search(query: "x")
         assert_equal ["C9"], r[:matches].map { |m| m[:channel_id] }
-        assert_equal 1, r[:workspaces].find { |w| w[:workspace] == "beta" }[:blocked_dropped]
+        beta = r[:workspaces].find { |w| w[:workspace] == "beta" }
+        refute beta.key?(:total), "Slack's total counts blocked hits, so it is not returned"
+        refute beta.key?(:blocked_dropped), "the number of blocked hits is not returned"
+        assert_equal 1, beta[:returned]
         assert_raises(SlackMulti::UsageError) { hub.read_channel(workspace: "beta", channel: "DBLOCKED") }
         assert_raises(SlackMulti::UsageError) { hub.read_thread(workspace: "beta", channel: "DBLOCKED", ts: "5.0") }
         assert_raises(SlackMulti::UsageError) { hub.get_reactions(workspace: "beta", channel: "DBLOCKED", ts: "5.0") }
@@ -185,6 +188,79 @@ class HubTest < Minitest::Test
         assert_empty @calls, "nothing reached Slack"
     end
 
+    NOT_IDS = ["#general", "general", "U0DMUSER1", "W0ENTUSER1", "dblocked", " dblocked ", "c5", "C5 x", "C-5"].freeze
+
+    def test_every_channel_tool_refuses_names_user_ids_and_case_variants
+        hub = build(tokens: ALL, responses: {})
+        NOT_IDS.each do |ch|
+            [
+                -> { hub.send_message(workspace: "beta", channel: ch, text: "x") },
+                -> { hub.add_reaction(workspace: "beta", channel: ch, ts: "1.0", emoji: "eyes") },
+                -> { hub.read_channel(workspace: "beta", channel: ch) },
+                -> { hub.read_thread(workspace: "beta", channel: ch, ts: "1.0") },
+                -> { hub.get_reactions(workspace: "beta", channel: ch, ts: "1.0") },
+            ].each do |call|
+                e = assert_raises(SlackMulti::UsageError, "#{ch.inspect} must be refused") { call.call }
+                assert_match(/conversation ID/, e.message)
+            end
+        end
+        assert_empty @calls, "nothing reached Slack"
+    end
+
+    def test_whitespace_around_a_blocked_id_is_still_blocked
+        hub = build(tokens: ALL, responses: {})
+        e = assert_raises(SlackMulti::UsageError) { hub.send_message(workspace: "beta", channel: " DBLOCKED\n", text: "x") }
+        assert_match(/blocked/, e.message)
+        assert_empty @calls
+    end
+
+    def test_allowed_id_is_stripped_before_it_is_sent
+        hub = build(tokens: ALL, responses: {
+            ["t-a", "chat.postMessage"] => { "ok" => true, "channel" => "C5", "ts" => "7.0" },
+            ["t-a", "chat.getPermalink"] => { "ok" => true, "permalink" => "p" },
+        })
+        assert hub.send_message(workspace: "alpha", channel: " C5 ", text: "hi")[:ok]
+        assert_equal "C5", @calls.first[2][:channel]
+    end
+
+    def test_post_that_slack_resolved_to_a_blocked_channel_is_reported
+        hub = build(tokens: ALL, responses: {
+            ["t-b", "chat.postMessage"] => { "ok" => true, "channel" => "DBLOCKED", "ts" => "7.0" },
+        })
+        r = hub.send_message(workspace: "beta", channel: "C5", text: "hi")
+        refute r[:ok]
+        assert_match(/blocked/, r[:error])
+        assert_equal %w[DBLOCKED 7.0], [r[:channel], r[:ts]]
+        assert_equal ["chat.postMessage"], @calls.map { |c| c[1] }, "no permalink lookup in a blocked channel"
+    end
+
+    def test_blocked_check_ignores_case_and_whitespace
+        w = SlackMulti::Workspace.new(name: "x", blocked_channels: [" dblocked "])
+        assert w.blocked?("DBLOCKED")
+        assert w.blocked?(" dBlocked\t")
+        refute w.blocked?("C1")
+    end
+
+    def test_ambiguous_workspace_key_is_refused
+        calls = []
+        hub = SlackMulti::Hub.new(
+            workspaces: [SlackMulti::Workspace.new(name: "work", domain: "acme", token: { "env" => "A" }),
+                         SlackMulti::Workspace.new(name: "acme", token: { "env" => "B" })],
+            token_resolver: FakeTokens.new("A" => "t-a", "B" => "t-b"),
+            client_factory: ->(t) { FakeClient.new(t, {}, calls) },
+        )
+        e = assert_raises(SlackMulti::UsageError) { hub.send_message(workspace: "acme", channel: "C5", text: "x") }
+        assert_match(/ambiguous/, e.message)
+        assert_empty calls
+    end
+
+    def test_numeric_team_id_and_domain_do_not_break_lookup
+        hub = SlackMulti::Hub.new(workspaces: [SlackMulti::Workspace.new(name: "n", team_id: 12_345, domain: 678, token: {})])
+        assert_equal "n", hub.find_workspace("12345").name
+        assert_equal "n", hub.find_workspace("678").name
+        assert_equal "n", hub.find_workspace(" N ").name
+    end
+
     def test_unknown_workspace_is_a_usage_error
         hub = build(tokens: {}, responses: {})
         assert_raises(SlackMulti::UsageError) { hub.read_channel(workspace: "nope", channel: "C1") }
@@ -238,6 +314,49 @@ class ConfigTest < Minitest::Test
             File.write(p, "workspaces:\n  - name: a\n    token: { value: xyz }\n")
             assert_raises(ArgumentError) { SlackMulti.load_workspaces(p) }
         end
+    end
+
+    def load_yaml(body)
+        Dir.mktmpdir do |d|
+            p = File.join(d, "w.yml")
+            File.write(p, body)
+            SlackMulti.load_workspaces(p)
+        end
+    end
+
+    def ws_yaml(extra) = "workspaces:\n  - name: a\n    token: { env: X }\n#{extra}"
+
+    def test_blocked_channels_are_normalised
+        ws = load_yaml(ws_yaml("    blocked_channels: [' D1 ', C0ABC]\n"))
+        assert_equal %w[D1 C0ABC], ws.first.blocked_channels
+    end
+
+    def test_invalid_blocked_channels_fail_loudly
+        [
+            "    blocked_channels: D1\n",
+            "    blocked_channels: { D1: true }\n",
+            "    blocked_channels: [12345]\n",
+            "    blocked_channels: [general]\n",
+            "    blocked_channels: ['#general']\n",
+            "    blocked_channels: [U0DMUSER1]\n",
+            "    blocked_channels: [d1]\n",
+            "    blocked_channels: ['']\n",
+        ].each do |bad|
+            e = assert_raises(ArgumentError, bad) { load_yaml(ws_yaml(bad)) }
+            assert_match(/blocked_channels/, e.message, bad)
+        end
+    end
+
+    def test_numeric_team_id_and_domain_become_strings
+        ws = load_yaml(ws_yaml("    team_id: 12345\n    domain: 678\n"))
+        assert_equal %w[12345 678], [ws.first.team_id, ws.first.domain]
+    end
+
+    def test_colliding_workspace_keys_fail_loudly
+        body = "workspaces:\n  - name: work\n    domain: acme\n    token: { env: X }\n" \
+               "  - name: ACME\n    token: { env: Y }\n"
+        e = assert_raises(ArgumentError) { load_yaml(body) }
+        assert_match(/acme/i, e.message)
     end
 
     def test_example_config_parses

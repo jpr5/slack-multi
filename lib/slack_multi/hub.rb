@@ -30,11 +30,11 @@ module SlackMulti
                 body = client.call("search.messages", query: query, count: count, sort: sort, sort_dir: sort_dir)
                 msgs = body.dig("messages", "matches") || []
                 kept = msgs.reject { |m| ws.blocked?(m.dig("channel", "id")) }
-                {
-                    total: body.dig("messages", "total") || msgs.size,
-                    matches: kept.map { |m| tag_search_match(ws, m) },
-                    blocked_dropped: msgs.size - kept.size,
-                }
+                # Only the number of matches returned is reported. Slack's own total
+                # counts hits in blocked channels (on every page, not just this one),
+                # so neither it nor a count of dropped hits is passed on: either would
+                # tell the caller that a blocked channel matched the query.
+                { returned: kept.size, matches: kept.map { |m| tag_search_match(ws, m) } }
             end
             matches = per.flat_map { |r| r.delete(:matches) || [] }
             matches.sort_by! { |m| m[:ts].to_f }
@@ -44,7 +44,7 @@ module SlackMulti
 
         def read_channel(workspace:, channel:, oldest: nil, latest: nil, limit: 50)
             ws = find_workspace(workspace)
-            guard!(ws, channel)
+            channel = guard!(ws, channel)
             one(ws) do |client|
                 body = client.call("conversations.history", channel: channel, oldest: oldest,
                                                              latest: latest, limit: limit.to_i.clamp(1, 200))
@@ -56,7 +56,7 @@ module SlackMulti
         def read_thread(workspace:, channel:, ts:, oldest: nil, limit: 100)
             raise UsageError, "ts is required" if ts.to_s.empty?
             ws = find_workspace(workspace)
-            guard!(ws, channel)
+            channel = guard!(ws, channel)
             one(ws) do |client|
                 body = client.call("conversations.replies", channel: channel, ts: ts, oldest: oldest,
                                                              limit: limit.to_i.clamp(1, 200))
@@ -68,7 +68,7 @@ module SlackMulti
         def get_reactions(workspace:, channel:, ts:)
             raise UsageError, "ts is required" if ts.to_s.empty?
             ws = find_workspace(workspace)
-            guard!(ws, channel)
+            channel = guard!(ws, channel)
             one(ws) do |client|
                 body = client.call("reactions.get", channel: channel, timestamp: ts, full: true)
                 msg = body["message"] || {}
@@ -83,10 +83,16 @@ module SlackMulti
         def send_message(workspace:, channel:, text:, thread_ts: nil)
             raise UsageError, "text is required" if text.to_s.strip.empty?
             ws = find_workspace(workspace)
-            guard!(ws, channel)
+            channel = guard!(ws, channel)
             one(ws) do |client|
                 body = client.call("chat.postMessage", channel: channel, text: text, thread_ts: thread_ts)
                 posted = { channel: body["channel"] || channel, ts: body["ts"], thread_ts: thread_ts }
+                # Defense in depth: if Slack put the message in a blocked channel
+                # anyway, say so plainly (the post has happened) and look up nothing more.
+                if ws.blocked?(posted[:channel])
+                    next posted.merge(ok: false, error: "Slack posted the message to #{posted[:channel]}, " \
+                                         "which is blocked by config; delete it by hand").compact
+                end
                 begin
                     link = client.call("chat.getPermalink", channel: posted[:channel], message_ts: posted[:ts])
                     posted[:permalink] = link["permalink"]
@@ -102,7 +108,7 @@ module SlackMulti
             name = emoji.to_s.strip.delete_prefix(":").delete_suffix(":")
             raise UsageError, "emoji is required" if name.empty?
             ws = find_workspace(workspace)
-            guard!(ws, channel)
+            channel = guard!(ws, channel)
             one(ws) do |client|
                 client.call("reactions.add", channel: channel, timestamp: ts, name: name)
                 { channel: channel, ts: ts, emoji: name }
@@ -117,18 +123,36 @@ module SlackMulti
             { workspaces: per }
         end
 
+        # A key selects the one workspace whose name, team_id or domain equals it
+        # (case and surrounding whitespace ignored). A key that selects more than one
+        # workspace is refused, never resolved to the first: a write could otherwise
+        # go to the wrong workspace.
         def find_workspace(key)
-            k = key.to_s.downcase
-            ws = @workspaces.find { |w| [w.name, w.team_id, w.domain].compact.map(&:downcase).include?(k) }
-            raise UsageError, "unknown workspace '#{key}' (have: #{@workspaces.map(&:name).join(", ")})" unless ws
-            ws
+            k = key.to_s.strip.downcase
+            hits = k.empty? ? [] : @workspaces.select { |w| w.keys.include?(k) }
+            raise UsageError, "unknown workspace '#{key}' (have: #{@workspaces.map(&:name).join(", ")})" if hits.empty?
+            if hits.size > 1
+                raise UsageError, "workspace '#{key}' is ambiguous: it matches #{hits.map(&:name).join(", ")}; use the workspace name"
+            end
+            hits.first
         end
 
         private
 
+        # Every tool that takes a channel accepts only a conversation ID. Slack also
+        # accepts a channel name or a user ID (which opens the DM) and resolves it
+        # itself, which would let a blocked channel or DM be reached under another
+        # name. Lower-case input is refused, not upcased: it reads as a name.
+        # Returns the ID with surrounding whitespace removed.
         def guard!(ws, channel)
-            raise UsageError, "channel is required" if channel.to_s.empty?
-            raise UsageError, "channel #{channel} in #{ws.name} is blocked by config" if ws.blocked?(channel)
+            id = channel.to_s.strip
+            raise UsageError, "channel is required" if id.empty?
+            unless id.match?(CONVERSATION_ID)
+                raise UsageError, "channel #{channel.inspect} is not a conversation ID (C..., G... or D..., upper-case); " \
+                                  "channel names and user IDs are not accepted, use the channel or DM ID"
+            end
+            raise UsageError, "channel #{id} in #{ws.name} is blocked by config" if ws.blocked?(id)
+            id
         end
 
         def client_for(ws)
