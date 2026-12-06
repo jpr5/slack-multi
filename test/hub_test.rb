@@ -446,9 +446,11 @@ class McpServerTest < Minitest::Test
     end
 
     def test_non_object_requests_are_invalid_requests
-        replies = serve("null", "5", '"x"', "[]", "[#{JSON.generate(jsonrpc: "2.0", id: 1, method: "ping")}]")
-        assert_equal [-32600] * 5, replies.map { |r| error_code(r) }
-        assert(replies.all? { |r| r.key?("id") && r["id"].nil? })
+        replies = serve("null", "5", '"x"', "[]", "[5]")
+        assert_equal [-32600] * 4, replies[0, 4].map { |r| error_code(r) }
+        assert(replies[0, 4].all? { |r| r.key?("id") && r["id"].nil? })
+        # A non-empty array is a batch; its non-object element is the invalid request.
+        assert_equal [-32600], replies[4].map { |r| error_code(r) }
     end
 
     def test_malformed_request_members_are_invalid_requests
