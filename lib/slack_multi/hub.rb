@@ -10,6 +10,8 @@ module SlackMulti
     # Fans read calls out across every configured workspace and tags each result
     # with the workspace it came from. A workspace that fails (missing or revoked
     # token, Slack error) yields a per-workspace error entry; it never fails the call.
+    # The write calls (send_message, add_reaction) act on one workspace, as the
+    # token's user, and refuse blocked channels just like the reads.
     class Hub
         attr_reader :workspaces
 
@@ -72,6 +74,38 @@ module SlackMulti
                 msg = body["message"] || {}
                 { channel: channel, ts: ts,
                   reactions: (msg["reactions"] || []).map { |r| { name: r["name"], count: r["count"], users: r["users"] } } }
+            end
+        end
+
+        # Posts as the token's user. Never sets reply_broadcast, so a thread reply
+        # stays in the thread. A permalink lookup failure after a successful post is
+        # reported in permalink_error; the post itself is not reported as failed.
+        def send_message(workspace:, channel:, text:, thread_ts: nil)
+            raise UsageError, "text is required" if text.to_s.strip.empty?
+            ws = find_workspace(workspace)
+            guard!(ws, channel)
+            one(ws) do |client|
+                body = client.call("chat.postMessage", channel: channel, text: text, thread_ts: thread_ts)
+                posted = { channel: body["channel"] || channel, ts: body["ts"], thread_ts: thread_ts }
+                begin
+                    link = client.call("chat.getPermalink", channel: posted[:channel], message_ts: posted[:ts])
+                    posted[:permalink] = link["permalink"]
+                rescue SlackError => e
+                    posted[:permalink_error] = e.message
+                end
+                posted.compact
+            end
+        end
+
+        def add_reaction(workspace:, channel:, ts:, emoji:)
+            raise UsageError, "ts is required" if ts.to_s.empty?
+            name = emoji.to_s.strip.delete_prefix(":").delete_suffix(":")
+            raise UsageError, "emoji is required" if name.empty?
+            ws = find_workspace(workspace)
+            guard!(ws, channel)
+            one(ws) do |client|
+                client.call("reactions.add", channel: channel, timestamp: ts, name: name)
+                { channel: channel, ts: ts, emoji: name }
             end
         end
 

@@ -133,6 +133,58 @@ class HubTest < Minitest::Test
         assert_equal "alpha", r[:workspace]
     end
 
+    def test_send_message_posts_without_broadcast_and_returns_permalink
+        hub = build(tokens: ALL, responses: {
+            ["t-a", "chat.postMessage"] => { "ok" => true, "channel" => "C5", "ts" => "7.0" },
+            ["t-a", "chat.getPermalink"] => { "ok" => true, "permalink" => "https://alpha.slack.com/archives/C5/p70" },
+        })
+        r = hub.send_message(workspace: "alpha", channel: "C5", text: "hi", thread_ts: "6.0")
+        assert r[:ok]
+        assert_equal "alpha", r[:workspace]
+        assert_equal %w[C5 7.0 6.0], [r[:channel], r[:ts], r[:thread_ts]]
+        assert_equal "https://alpha.slack.com/archives/C5/p70", r[:permalink]
+        post = @calls.find { |c| c[1] == "chat.postMessage" }[2]
+        assert_equal({ channel: "C5", text: "hi", thread_ts: "6.0" }, post)
+        refute post.key?(:reply_broadcast)
+        assert_equal({ channel: "C5", message_ts: "7.0" }, @calls.last[2])
+    end
+
+    def test_send_message_reports_permalink_failure_without_failing_the_post
+        hub = build(tokens: ALL, responses: {
+            ["t-a", "chat.postMessage"] => { "ok" => true, "channel" => "C5", "ts" => "7.0" },
+            ["t-a", "chat.getPermalink"] => { error: "ratelimited" },
+        })
+        r = hub.send_message(workspace: "alpha", channel: "C5", text: "hi")
+        assert r[:ok]
+        assert_equal "7.0", r[:ts]
+        refute r.key?(:thread_ts)
+        assert_match(/ratelimited/, r[:permalink_error])
+    end
+
+    def test_send_message_slack_error_is_an_error_entry
+        hub = build(tokens: ALL, responses: { ["t-a", "chat.postMessage"] => { error: "missing_scope" } })
+        r = hub.send_message(workspace: "alpha", channel: "C5", text: "hi")
+        refute r[:ok]
+        assert_match(/chat.postMessage: missing_scope/, r[:error])
+    end
+
+    def test_add_reaction_strips_colons
+        hub = build(tokens: ALL, responses: { ["t-g", "reactions.add"] => { "ok" => true } })
+        r = hub.add_reaction(workspace: "gamma", channel: "C5", ts: "9.0", emoji: ":white_check_mark:")
+        assert r[:ok]
+        assert_equal "white_check_mark", r[:emoji]
+        assert_equal({ channel: "C5", timestamp: "9.0", name: "white_check_mark" }, @calls.last[2])
+    end
+
+    def test_write_tools_refuse_blocked_channels_and_bad_input
+        hub = build(tokens: ALL, responses: {})
+        assert_raises(SlackMulti::UsageError) { hub.send_message(workspace: "beta", channel: "DBLOCKED", text: "x") }
+        assert_raises(SlackMulti::UsageError) { hub.add_reaction(workspace: "beta", channel: "DBLOCKED", ts: "1.0", emoji: "eyes") }
+        assert_raises(SlackMulti::UsageError) { hub.send_message(workspace: "alpha", channel: "C1", text: "  ") }
+        assert_raises(SlackMulti::UsageError) { hub.add_reaction(workspace: "alpha", channel: "C1", ts: "1.0", emoji: "::") }
+        assert_empty @calls, "nothing reached Slack"
+    end
+
     def test_unknown_workspace_is_a_usage_error
         hub = build(tokens: {}, responses: {})
         assert_raises(SlackMulti::UsageError) { hub.read_channel(workspace: "nope", channel: "C1") }
@@ -195,11 +247,18 @@ class ConfigTest < Minitest::Test
 end
 
 class McpServerTest < Minitest::Test
-    def test_tools_list_is_read_only_and_search_round_trips
+    def test_tools_list_and_search_and_send_round_trip
         hub = SlackMulti::Hub.new(
             workspaces: [SlackMulti::Workspace.new(name: "a", token: { "env" => "A" }, blocked_channels: [])],
             token_resolver: FakeTokens.new("A" => "tok"),
-            client_factory: ->(t) { FakeClient.new(t, { %w[tok search.messages] => { "ok" => true, "messages" => { "total" => 0, "matches" => [] } } }, []) },
+            client_factory: ->(t) {
+                FakeClient.new(t, {
+                    %w[tok search.messages] => { "ok" => true, "messages" => { "total" => 0, "matches" => [] } },
+                    %w[tok chat.postMessage] => { "ok" => true, "channel" => "D1", "ts" => "8.0" },
+                    %w[tok chat.getPermalink] => { "ok" => true, "permalink" => "https://a.slack.com/archives/D1/p80" },
+                    %w[tok reactions.add] => { "ok" => true },
+                }, [])
+            },
         )
         input = StringIO.new([
             { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
@@ -207,16 +266,23 @@ class McpServerTest < Minitest::Test
             { jsonrpc: "2.0", id: 2, method: "tools/list" },
             { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "search", arguments: { query: "q" } } },
             { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "read_channel", arguments: { workspace: "zzz", channel: "C1" } } },
+            { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "send_message", arguments: { workspace: "a", channel: "D1", text: "t", reply_broadcast: true } } },
+            { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "add_reaction", arguments: { workspace: "a", channel: "D1", ts: "8.0", emoji: "eyes" } } },
         ].map { |m| JSON.generate(m) }.join("\n") + "\n")
         out = StringIO.new
         SlackMulti::McpServer.new(hub, input: input, output: out).run
         replies = out.string.lines.map { |l| JSON.parse(l) }
-        assert_equal [1, 2, 3, 4], replies.map { |r| r["id"] }
+        assert_equal [1, 2, 3, 4, 5, 6], replies.map { |r| r["id"] }
         names = replies[1]["result"]["tools"].map { |t| t["name"] }
-        assert_equal %w[search read_channel read_thread get_reactions list_workspaces], names
-        refute(names.any? { |n| n =~ /send|post|add|update|delete|schedule/ })
+        assert_equal %w[search read_channel read_thread get_reactions send_message add_reaction list_workspaces], names
+        refute(names.any? { |n| n =~ /update|delete|schedule/ })
         body = JSON.parse(replies[2]["result"]["content"][0]["text"])
         assert_equal "a", body["workspaces"][0]["workspace"]
         assert replies[3]["result"]["isError"]
+        sent = JSON.parse(replies[4]["result"]["content"][0]["text"])
+        refute replies[4]["result"]["isError"]
+        assert_equal %w[D1 8.0 https://a.slack.com/archives/D1/p80], sent.values_at("channel", "ts", "permalink")
+        reacted = JSON.parse(replies[5]["result"]["content"][0]["text"])
+        assert_equal "eyes", reacted["emoji"]
     end
 end

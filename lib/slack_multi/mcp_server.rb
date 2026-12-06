@@ -5,7 +5,7 @@ require_relative "hub"
 
 module SlackMulti
     # Hand-rolled MCP server over stdio (newline-delimited JSON-RPC 2.0).
-    # Read-only: no tool posts, reacts, or otherwise writes to Slack.
+    # The only tools that write to Slack are send_message and add_reaction.
     class McpServer
         PROTOCOL_VERSION = "2025-06-18"
         WS_PROP = { type: "string", description: "Workspace name, team id, or domain (see list_workspaces)" }.freeze
@@ -68,6 +68,36 @@ module SlackMulti
                 },
             },
             {
+                name: "send_message",
+                description: "Post a message as you (the token's user) to one channel/DM in one workspace (chat.postMessage). " \
+                             "Pass thread_ts to reply in a thread; the reply is never broadcast to the channel. " \
+                             "Returns channel, ts and permalink.",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        workspace: WS_PROP,
+                        channel: { type: "string", description: "Channel or DM id, e.g. CXXXXXXXXXX" },
+                        text: { type: "string", description: "Message text (Slack mrkdwn)" },
+                        thread_ts: { type: "string", description: "Parent message ts, to reply in its thread" },
+                    },
+                    required: %w[workspace channel text],
+                },
+            },
+            {
+                name: "add_reaction",
+                description: "Add an emoji reaction as you to one message (reactions.add).",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        workspace: WS_PROP,
+                        channel: { type: "string" },
+                        ts: { type: "string", description: "Message ts" },
+                        emoji: { type: "string", description: "Emoji name without colons, e.g. white_check_mark" },
+                    },
+                    required: %w[workspace channel ts emoji],
+                },
+            },
+            {
                 name: "list_workspaces",
                 description: "List configured workspaces and whether each token works (auth.test).",
                 inputSchema: { type: "object", properties: {} },
@@ -122,6 +152,8 @@ module SlackMulti
                 when "read_channel" then @hub.read_channel(**args.slice(:workspace, :channel, :oldest, :latest, :limit))
                 when "read_thread" then @hub.read_thread(**args.slice(:workspace, :channel, :ts, :oldest, :limit))
                 when "get_reactions" then @hub.get_reactions(**args.slice(:workspace, :channel, :ts))
+                when "send_message" then @hub.send_message(**args.slice(:workspace, :channel, :text, :thread_ts))
+                when "add_reaction" then @hub.add_reaction(**args.slice(:workspace, :channel, :ts, :emoji))
                 when "list_workspaces" then @hub.list_workspaces
                 else raise UsageError, "unknown tool #{params["name"]}"
                 end
