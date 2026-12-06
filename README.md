@@ -294,10 +294,13 @@ warning comes before any error, and on its own does not stop the server. Run
   - `<method>: outcome_unknown (<class>); the message may have been posted, check
     before retrying` (`send_message`), or the same with `the reaction may have been
     added` (`add_reaction`): the connection failed after the request may have been
-    sent. `<class>` is `HTTP <status>` when the reply could not be read (not JSON,
-    such as an HTTP 5xx page from a gateway), because a gateway can answer after
-    Slack has done the write. Check Slack before you try again, or you can make a
-    duplicate.
+    sent. `<class>` is `HTTP <status>` when the reply is not a Slack JSON object
+    (not JSON, not an object, or no `ok` field, such as an HTTP 5xx page or
+    `{"message":"Bad Gateway"}` from a gateway), because a gateway can answer after
+    Slack has done the write. `<class>` is the Slack code when Slack says the
+    server failed during the operation (`fatal_error`, `internal_error`,
+    `service_unavailable`, `request_timeout`), because part of it may have been
+    done. Check Slack before you try again, or you can make a duplicate.
   - `Slack posted the message to <channel>, which is blocked by config; delete it
     by hand`: see `blocked_channels` above.
   - `unexpected error (<class>)`: a bug. The class and the first lines of the

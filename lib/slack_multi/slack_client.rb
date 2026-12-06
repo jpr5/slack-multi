@@ -8,8 +8,9 @@ require "uri"
 module SlackMulti
     class SlackError < StandardError; end
 
-    # A reply that is not a JSON object (an HTTP error page, say). It does not say
-    # whether Slack did the request.
+    # A reply that is not a Slack JSON object: not JSON (an HTTP error page, say),
+    # not an object, or an object with no true/false "ok" field (a gateway's
+    # {"message":"Bad Gateway"}, say). It does not say whether Slack did the request.
     class UnparsedResponse < SlackError
         attr_reader :status
 
@@ -95,7 +96,7 @@ module SlackMulti
         # anything else, and errors are shown to the MCP client.
         def parse(method, res)
             body = JSON.parse(res.body.to_s)
-            return body if body.is_a?(Hash)
+            return body if body.is_a?(Hash) && [true, false].include?(body["ok"])
 
             raise UnparsedResponse.new("#{method}: HTTP #{res.code} unexpected response shape", res.code)
         rescue JSON::ParserError

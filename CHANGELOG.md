@@ -47,9 +47,12 @@ Breaking changes:
 - A write that fails after the request may have been sent (a read timeout, a reset
   connection) returns `<method>: outcome_unknown (<class>); ...`, which says the
   message may have been posted (or the reaction added) and to check before retrying,
-  instead of `network error (<class>)`. A reply to a write that cannot be read (not
-  JSON, such as an HTTP 5xx page) is also `outcome_unknown (HTTP <status>)`, not a
-  plain error.
+  instead of `network error (<class>)`. A reply to a write that is not a Slack JSON
+  object (not JSON, not an object, or no `ok` field, such as an HTTP 5xx page or
+  `{"message":"Bad Gateway"}`) is also `outcome_unknown (HTTP <status>)`, not a
+  plain error. So is a write that Slack answers with `fatal_error`,
+  `internal_error`, `service_unavailable` or `request_timeout`
+  (`outcome_unknown (<code>)`), because part of it may have been done.
 
 Other changes:
 
@@ -72,6 +75,7 @@ Other changes:
   password-manager prompts).
 - If fetching the token again fails, the error names both causes:
   `<method>: <code>; re-reading the token failed: <token source error>`.
+- `Hub#inspect` (and `pp`) no longer shows a token Slack rejected.
 - A cached token is returned at once, even while another workspace's token is being
   fetched.
 - Token commands time out after 30 seconds. Errors never include command output.

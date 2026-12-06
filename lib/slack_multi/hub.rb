@@ -7,7 +7,9 @@ require_relative "workspaces"
 module SlackMulti
     class UsageError < StandardError; end
 
-    # A write whose request may have reached Slack before the connection failed.
+    # A write that Slack may have done: the connection failed after the request
+    # could have been sent, the reply could not be read, or Slack said it failed
+    # part way through.
     class OutcomeUnknown < SlackError; end
 
     # Fans read calls out across every configured workspace and tags each result
@@ -33,6 +35,12 @@ module SlackMulti
             @rejected = {}
             @rejected_lock = Mutex.new
         end
+
+        # Fixed and short, as for SlackClient: no token is shown. pp uses it too.
+        def inspect
+            "#<#{self.class.name} workspaces=#{@workspaces.map(&:name)}>"
+        end
+        alias to_s inspect
 
         def search(query:, count: 20, sort: "timestamp", sort_dir: "desc", workspaces: nil)
             raise UsageError, "query is required" if query.to_s.strip.empty?
@@ -202,6 +210,11 @@ module SlackMulti
         # error keeps the cached token.
         AUTH_ERRORS = /: (?:invalid_auth|not_authed|account_inactive|token_revoked|token_expired)\z/
 
+        # Slack error codes that say the server failed during the operation. Slack
+        # documents that part of the operation may have succeeded, so on a write they
+        # leave the outcome unknown. Any other error code is a definite failure.
+        MAYBE_DONE = /: (fatal_error|internal_error|service_unavailable|request_timeout)\z/
+
         # Network errors raised before a request can have been sent. Any other
         # network error on a write leaves the outcome unknown.
         NOT_SENT = [Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH,
@@ -240,12 +253,17 @@ module SlackMulti
         def recently_rejected?(ws, token)
             @rejected_lock.synchronize do
                 seen, at = @rejected[ws.name]
-                seen == token && @clock.call - at < REREAD_BACKOFF
+                seen == digest(token) && @clock.call - at < REREAD_BACKOFF
             end
         end
 
+        # Only a digest of the rejected token is kept, so the hub holds no token.
         def remember_rejected(ws, token)
-            @rejected_lock.synchronize { @rejected[ws.name] = [token, @clock.call] }
+            @rejected_lock.synchronize { @rejected[ws.name] = [digest(token), @clock.call] }
+        end
+
+        def digest(token)
+            OpenSSL::Digest::SHA256.hexdigest(token.to_s)
         end
 
         def forget_rejected(ws)
@@ -256,14 +274,20 @@ module SlackMulti
         # sent (a read timeout, a reset, an early EOF) does not mean the write failed:
         # Slack may have done it. That is reported as outcome_unknown, so the caller
         # checks before retrying instead of making a duplicate. So is a reply that
-        # is not a Slack JSON object (an HTTP 5xx page from a gateway, say): the
-        # gateway can answer after Slack has done the write.
+        # is not a Slack JSON object (an HTTP 5xx page, or a gateway's JSON object
+        # with no "ok" field): the gateway can answer after Slack has done the write.
+        # So is a Slack error code in MAYBE_DONE. Any other Slack error code (an auth
+        # error too, which with_client retries) is passed on unchanged.
         def write_call(client, method, maybe, **params)
             client.call(method, params)
         rescue *NOT_SENT
             raise
         rescue UnparsedResponse => e
             raise OutcomeUnknown, "#{method}: outcome_unknown (HTTP #{e.status}); #{maybe}, check before retrying"
+        rescue SlackError => e
+            code = e.message[MAYBE_DONE, 1]
+            raise unless code
+            raise OutcomeUnknown, "#{method}: outcome_unknown (#{code}); #{maybe}, check before retrying"
         rescue SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError,
                Net::ProtocolError, Net::HTTPBadResponse => e
             raise OutcomeUnknown, "#{method}: outcome_unknown (#{e.class}); #{maybe}, check before retrying"
