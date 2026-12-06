@@ -36,6 +36,9 @@ module SlackMulti
 
         def search(query:, count: 20, sort: "timestamp", sort_dir: "desc", workspaces: nil)
             raise UsageError, "query is required" if query.to_s.strip.empty?
+            # An explicit null means the default, as for count.
+            sort = "timestamp" if sort.nil?
+            sort_dir = "desc" if sort_dir.nil?
             count = 20 if count.nil?
             count = count.to_i if count.is_a?(String) && count.match?(/\A\d+\z/)
             raise UsageError, "count must be an integer" unless count.is_a?(Integer)
@@ -252,11 +255,15 @@ module SlackMulti
         # Calls a write method. A network error that can come after the request was
         # sent (a read timeout, a reset, an early EOF) does not mean the write failed:
         # Slack may have done it. That is reported as outcome_unknown, so the caller
-        # checks before retrying instead of making a duplicate.
+        # checks before retrying instead of making a duplicate. So is a reply that
+        # is not a Slack JSON object (an HTTP 5xx page from a gateway, say): the
+        # gateway can answer after Slack has done the write.
         def write_call(client, method, maybe, **params)
             client.call(method, params)
         rescue *NOT_SENT
             raise
+        rescue UnparsedResponse => e
+            raise OutcomeUnknown, "#{method}: outcome_unknown (HTTP #{e.status}); #{maybe}, check before retrying"
         rescue SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError,
                Net::ProtocolError, Net::HTTPBadResponse => e
             raise OutcomeUnknown, "#{method}: outcome_unknown (#{e.class}); #{maybe}, check before retrying"
