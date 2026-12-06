@@ -227,11 +227,13 @@ server never logs a token or puts one in an error message.
 no tool may touch. Each entry is checked when the config loads: a channel name, a user
 ID, a lower-case value, or anything that is not a list (including the key with no
 value) is an error, because an entry that matches nothing would block nothing.
-Matching ignores surrounding spaces and case. The read and write tools refuse a
-blocked channel, and `search` drops its matches without saying how many. After
-`send_message` posts, the server also checks the channel that Slack reports: if it is
-blocked, the result is an error that says so (the message was posted and must be
-deleted by hand).
+Matching ignores surrounding spaces and case. An ID listed in any workspace is
+blocked in every configured workspace: conversation IDs are global, and a Slack
+Connect or shared channel keeps one ID in every workspace that has it. The read and
+write tools refuse a blocked channel, and `search` drops its matches without saying
+how many. After `send_message` posts, the server also checks the channel that Slack
+reports: if it is blocked, the result is an error that says so (the message was
+posted and must be deleted by hand).
 
 Where the config file is found, first match wins:
 
@@ -329,8 +331,10 @@ warning comes before any error, and on its own does not stop the server. Run
   channel and DM your token can read.
 - Put channels and DMs that an assistant must never see in `blocked_channels`, by
   conversation ID. The read tools and write tools refuse them, and search drops their
-  hits. Because every tool takes only conversation IDs, a blocked channel cannot be
-  reached under its name or, for a DM, the other person's user ID.
+  hits, in every workspace: an ID blocked in one workspace is blocked in all of them,
+  because a shared channel keeps one ID across workspaces. Because every tool takes
+  only conversation IDs, a blocked channel cannot be reached under its name or, for a
+  DM, the other person's user ID.
 - `send_message` never sets `reply_broadcast`, and refuses it as an argument. A thread
   reply stays in the thread.
 - There are no tools to edit, delete, or schedule messages.
