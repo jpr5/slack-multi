@@ -4,8 +4,21 @@ A small local MCP server (stdio) that reads **all of your Slack workspaces at on
 One `search` call fans out to every workspace you configure and tags each result with
 the workspace it came from.
 
-It can also post a message and add a reaction, as you, in one workspace at a time.
-It has no tools that edit, delete, or schedule anything in Slack.
+It acts as you. It uses your own user token in each workspace, so it sees what you can
+see, and a message it posts appears under your name. It can post a message and add a
+reaction in one workspace at a time. It has no tools that edit, delete, or schedule
+anything in Slack.
+
+## Quick start
+
+1. Install Ruby 3.1 or newer and clone this repository.
+2. In each workspace, create a Slack app from the manifest and copy its user token
+   ([Create the Slack app](#create-the-slack-app-once-per-workspace)).
+3. Store each token in the macOS Keychain, 1Password, or an environment variable.
+4. Write `~/.config/slack-multi/workspaces.yml` that points at those tokens
+   ([Configure](#configure)).
+5. Register the server with your MCP client ([Register with Claude Code](#register-with-claude-code)).
+6. Ask your client to call `list_workspaces`. Each workspace must show `ok: true`.
 
 ## Why
 
@@ -67,7 +80,7 @@ for these **user** scopes only:
 | `im:history` | DMs |
 | `mpim:history` | group DMs |
 | `reactions:read` | `get_reactions` |
-| `users:read` | user lookups |
+| `users:read` | not called by the current tools |
 | `chat:write` | `send_message` |
 | `reactions:write` | `add_reaction` |
 
@@ -92,9 +105,33 @@ present. If a workspace admin must approve apps, step 4 sends them a request ins
 ## Configure
 
 Copy [`workspaces.example.yml`](workspaces.example.yml) to
-`~/.config/slack-multi/workspaces.yml` (or set `SLACK_MULTI_CONFIG` to another path).
-The file says where each token comes from. It never holds a token value, and the
-loader refuses one.
+`~/.config/slack-multi/workspaces.yml` (or `$XDG_CONFIG_HOME/slack-multi/workspaces.yml`,
+or set `SLACK_MULTI_CONFIG` to another path). The file says where each token comes
+from. It never holds a token value, and the loader refuses one.
+
+An example with two workspaces:
+
+```yaml
+workspaces:
+  - name: acme                 # the value you pass as `workspace`
+    team_id: T00000000         # optional; also accepted as `workspace`
+    domain: acme               # optional; acme.slack.com
+    token:
+      command: [security, find-generic-password, -s, slack-multi-acme, -w]
+
+  - name: example-club
+    token:
+      env: SLACK_TOKEN_EXAMPLE_CLUB
+    blocked_channels: [D00000000]
+```
+
+To put a token in the macOS Keychain under the name used above:
+
+```sh
+security add-generic-password -a "$USER" -s slack-multi-acme -w
+```
+
+The command asks for the token, so it does not go into your shell history.
 
 Token sources, one per workspace:
 
@@ -117,6 +154,19 @@ restart. The server never logs a token or puts one in an error message.
 `blocked_channels` lists channel or DM IDs the server must never return. Search hits
 from those channels are dropped (the per-workspace `blocked_dropped` count shows how
 many), and the read and write tools refuse them.
+
+## Safety
+
+- The server acts as you. Anything it posts shows your name, and it can read every
+  channel and DM your token can read.
+- Put channels and DMs that an assistant must never see in `blocked_channels`.
+  The read tools and write tools refuse them, and search drops their hits.
+- `send_message` never sets `reply_broadcast`. A thread reply stays in the thread.
+- There are no tools to edit, delete, or schedule messages.
+- If you only want read access, remove `chat:write` and `reactions:write` from the
+  manifest before you install the app. The two write tools then return `missing_scope`.
+- Tokens stay in your keychain, password manager, or environment. The config file
+  refuses a token value, and the server never logs a token.
 
 ## Register with Claude Code
 
