@@ -8,6 +8,8 @@ module SlackMulti
     # The only tools that write to Slack are send_message and add_reaction.
     class McpServer
         PROTOCOL_VERSION = "2025-06-18"
+        SUPPORTED_PROTOCOL_VERSIONS = [PROTOCOL_VERSION, "2025-03-26", "2024-11-05"].freeze
+        MAX_LINE = 1024 * 1024 # bytes per request line
         WS_PROP = { type: "string", description: "Workspace name, team id, or domain (see list_workspaces)" }.freeze
 
         TOOLS = [
@@ -15,7 +17,7 @@ module SlackMulti
                 name: "search",
                 description: "Search messages across ALL configured Slack workspaces at once. " \
                              "Slack search modifiers pass through unchanged (in:, from:, before:, after:YYYY-MM-DD, has:, is:thread, \"phrase\", -word). " \
-                             "Every match is tagged with its workspace; per-workspace status (ok/error/total) is returned alongside.",
+                             "Every match is tagged with its workspace; per-workspace status (ok/error/returned) is returned alongside.",
                 inputSchema: {
                     type: "object",
                     properties: {
@@ -104,48 +106,73 @@ module SlackMulti
             },
         ].freeze
 
-        def initialize(hub, input: $stdin, output: $stdout, log: $stderr)
+        TOOL_PROPS = TOOLS.to_h { |t| [t[:name], t[:inputSchema][:properties]] }.freeze
+
+        # A request that gets a JSON-RPC error reply with this code.
+        class RpcError < StandardError
+            attr_reader :code
+
+            def initialize(code, message)
+                super(message)
+                @code = code
+            end
+        end
+
+        def initialize(hub, input: $stdin, output: $stdout, log: $stderr, max_line: MAX_LINE)
             @hub = hub
             @in = input
             @out = output
             @log = log
+            @max_line = max_line
         end
 
+        # Reads one request per line. No request, however malformed, ends the loop:
+        # each gets a JSON-RPC error reply (notifications get none). A line longer
+        # than max_line bytes is skipped without being buffered whole.
         def run
             @out.sync = true
-            @in.each_line do |line|
-                next if line.strip.empty?
-                begin
-                    msg = JSON.parse(line)
-                rescue JSON::ParserError
-                    write(jsonrpc: "2.0", id: nil, error: { code: -32700, message: "parse error" })
+            @in.binmode if @in.respond_to?(:binmode)
+            while (line = @in.gets("\n", @max_line + 1))
+                if !line.end_with?("\n") && line.bytesize > @max_line
+                    line = @in.gets("\n", @max_line + 1) until line.nil? || line.end_with?("\n")
+                    write(error_reply(nil, -32600, "request too large (max #{@max_line} bytes)"))
                     next
                 end
-                reply = handle(msg)
+                reply = respond(line)
                 write(reply) if reply
             end
         end
 
+        def respond(line)
+            line = line.dup.force_encoding(Encoding::UTF_8)
+            return error_reply(nil, -32700, "parse error: invalid UTF-8") unless line.valid_encoding?
+            return nil if line.strip.empty?
+            begin
+                msg = JSON.parse(line)
+            rescue JSON::ParserError
+                return error_reply(nil, -32700, "parse error")
+            end
+            handle(msg)
+        rescue StandardError => e
+            log_internal(e)
+            error_reply(nil, -32603, "internal error")
+        end
+
         def handle(msg)
+            return error_reply(nil, -32600, "invalid request: expected a JSON object") unless msg.is_a?(Hash)
+            return nil unless msg.key?("id") # notification: none are acted on and none get a reply
             id = msg["id"]
-            return nil if id.nil? # notification
-            result =
-                case msg["method"]
-                when "initialize"
-                    { protocolVersion: msg.dig("params", "protocolVersion") || PROTOCOL_VERSION,
-                      capabilities: { tools: {} },
-                      serverInfo: { name: "slack-multi", version: "0.2.0" } }
-                when "ping" then {}
-                when "tools/list" then { tools: TOOLS }
-                when "tools/call" then call_tool(msg["params"] || {})
-                else
-                    return { jsonrpc: "2.0", id: id, error: { code: -32601, message: "method not found: #{msg["method"]}" } }
-                end
-            { jsonrpc: "2.0", id: id, result: result }
+            return error_reply(nil, -32600, "invalid request: id must be a string, number or null") unless id.nil? || id.is_a?(String) || id.is_a?(Numeric)
+            { jsonrpc: "2.0", id: id, result: dispatch(msg) }
+        rescue RpcError => e
+            error_reply(id, e.code, e.message)
+        rescue StandardError => e
+            log_internal(e)
+            error_reply(id, -32603, "internal error")
         end
 
         def call_tool(params)
-            args = (params["arguments"] || {}).transform_keys(&:to_sym)
+            args = check_arguments(params["name"], params["arguments"] || {})
             data =
                 case params["name"]
                 when "search" then @hub.search(**args.slice(:query, :count, :sort, :sort_dir, :workspaces))
@@ -157,7 +184,7 @@ module SlackMulti
                 when "list_workspaces" then @hub.list_workspaces
                 else raise UsageError, "unknown tool #{params["name"]}"
                 end
-            failed = data.is_a?(Hash) && data[:ok] == false
+            failed = data.is_a?(Hash) && (data[:ok] == false || all_failed?(data[:workspaces]))
             { content: [{ type: "text", text: JSON.generate(data) }], isError: failed }
         rescue UsageError, ArgumentError => e
             { content: [{ type: "text", text: "error: #{e.message}" }], isError: true }
@@ -165,8 +192,73 @@ module SlackMulti
 
         private
 
+        def dispatch(msg)
+            raise RpcError.new(-32600, "invalid request: jsonrpc must be \"2.0\"") unless msg["jsonrpc"] == "2.0"
+            method = msg["method"]
+            raise RpcError.new(-32600, "invalid request: method must be a string") unless method.is_a?(String)
+            params = msg["params"] || {}
+            raise RpcError.new(-32602, "invalid params: params must be an object") unless params.is_a?(Hash)
+            case method
+            when "initialize"
+                requested = params["protocolVersion"]
+                { protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.include?(requested) ? requested : PROTOCOL_VERSION,
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "slack-multi", version: "0.2.0" } }
+            when "ping" then {}
+            when "tools/list" then { tools: TOOLS }
+            when "tools/call" then call_tool(params)
+            else raise RpcError.new(-32601, "method not found: #{method[0, 100]}")
+            end
+        end
+
+        # Rejects arguments the tool does not declare (a misspelled name would
+        # otherwise be dropped without notice) and integer arguments of any other
+        # type. A whole-number float such as 20.0, or a string of digits such as
+        # "50", counts as an integer.
+        def check_arguments(name, args)
+            raise RpcError.new(-32602, "invalid params: arguments must be an object") unless args.is_a?(Hash)
+            props = TOOL_PROPS[name]
+            return args.transform_keys(&:to_sym) unless props
+            unknown = args.keys - props.keys.map(&:to_s)
+            unless unknown.empty?
+                raise RpcError.new(-32602, "invalid params: unknown argument(s) for #{name}: #{unknown.first(5).map { |k| k[0, 64] }.join(", ")}")
+            end
+            args.to_h do |k, v|
+                key = k.to_sym
+                v = integer_arg(key, v) if props[key][:type] == "integer"
+                [key, v]
+            end
+        end
+
+        def integer_arg(key, value)
+            return value if value.nil? || value.is_a?(Integer)
+            return value.to_i if value.is_a?(Float) && value.finite? && value == value.floor
+            return value.to_i if value.is_a?(String) && value.match?(/\A\d+\z/)
+            raise RpcError.new(-32602, "invalid params: #{key} must be an integer")
+        end
+
+        def all_failed?(per_workspace)
+            per_workspace.is_a?(Array) && !per_workspace.empty? && per_workspace.all? { |w| w[:ok] == false }
+        end
+
+        def error_reply(id, code, message)
+            { jsonrpc: "2.0", id: id, error: { code: code, message: message } }
+        end
+
+        # The client gets only "internal error"; the class, message and location go to the log.
+        def log_internal(err)
+            @log.puts("slack-multi: internal error: #{err.class}: #{err.message} (#{err.backtrace&.first})")
+        end
+
         def write(obj)
-            @out.write(JSON.generate(obj) + "\n")
+            line =
+                begin
+                    JSON.generate(obj)
+                rescue JSON::GeneratorError => e
+                    log_internal(e)
+                    JSON.generate(error_reply(obj[:id], -32603, "internal error"))
+                end
+            @out.write(line + "\n")
         end
     end
 end

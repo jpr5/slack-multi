@@ -24,7 +24,10 @@ module SlackMulti
 
         def search(query:, count: 20, sort: "timestamp", sort_dir: "desc", workspaces: nil)
             raise UsageError, "query is required" if query.to_s.strip.empty?
-            count = count.to_i.clamp(1, 100)
+            count = 20 if count.nil?
+            count = count.to_i if count.is_a?(String) && count.match?(/\A\d+\z/)
+            raise UsageError, "count must be an integer" unless count.is_a?(Integer)
+            count = count.clamp(1, 100)
             targets = workspaces ? Array(workspaces).map { |w| find_workspace(w) }.uniq(&:name) : @workspaces
             per = fan_out(targets) do |ws, client|
                 body = client.call("search.messages", query: query, count: count, sort: sort, sort_dir: sort_dir)
@@ -50,11 +53,14 @@ module SlackMulti
         end
 
         def read_channel(workspace:, channel:, oldest: nil, latest: nil, limit: 50)
+            limit = 50 if limit.nil?
+            limit = limit.to_i if limit.is_a?(String) && limit.match?(/\A\d+\z/)
+            raise UsageError, "limit must be an integer" unless limit.is_a?(Integer)
             ws = find_workspace(workspace)
             channel = guard!(ws, channel)
             one(ws) do |client|
                 body = client.call("conversations.history", channel: channel, oldest: oldest,
-                                                             latest: latest, limit: limit.to_i.clamp(1, 200))
+                                                             latest: latest, limit: limit.clamp(1, 200))
                 { channel: channel, has_more: body["has_more"],
                   messages: (body["messages"] || []).map { |m| tag_message(ws, channel, m) } }
             end
@@ -62,11 +68,14 @@ module SlackMulti
 
         def read_thread(workspace:, channel:, ts:, oldest: nil, limit: 100)
             raise UsageError, "ts is required" if ts.to_s.empty?
+            limit = 100 if limit.nil?
+            limit = limit.to_i if limit.is_a?(String) && limit.match?(/\A\d+\z/)
+            raise UsageError, "limit must be an integer" unless limit.is_a?(Integer)
             ws = find_workspace(workspace)
             channel = guard!(ws, channel)
             one(ws) do |client|
                 body = client.call("conversations.replies", channel: channel, ts: ts, oldest: oldest,
-                                                             limit: limit.to_i.clamp(1, 200))
+                                                             limit: limit.clamp(1, 200))
                 { channel: channel, thread_ts: ts, has_more: body["has_more"],
                   messages: (body["messages"] || []).map { |m| tag_message(ws, channel, m) } }
             end
