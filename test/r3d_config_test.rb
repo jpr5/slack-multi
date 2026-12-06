@@ -55,7 +55,7 @@ class Round3ConfigTest < Minitest::Test
     end
 
     def test_token_spelled_with_yaml_escapes_is_still_refused
-        refused("workspaces:\n  - name: a\n    token: { command: \"echo \x78oxp-1\" }\n", /looks like a Slack token/, "xoxp-1")
+        refused("workspaces:\n  - name: a\n    token: { command: \"echo \\x78oxp-1\" }\n", /looks like a Slack token/, "xoxp-1")
     end
 
     def test_op_reference_and_plain_comments_still_load
