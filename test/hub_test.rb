@@ -286,3 +286,155 @@ class McpServerTest < Minitest::Test
         assert_equal "eyes", reacted["emoji"]
     end
 end
+
+# A client whose replies come from a per-token script; an exception (class or
+# instance) in the script is raised, the way a broken transport would raise it.
+class ScriptedClient
+    def initialize(token, script, calls)
+        @token = token
+        @script = script
+        @calls = calls
+    end
+
+    def call(method, params = {})
+        @calls << [@token, method, params]
+        r = @script.fetch([@token, method])
+        raise r if r.is_a?(Exception) || (r.is_a?(Class) && r <= Exception)
+        r
+    end
+end
+
+class FanOutTest < Minitest::Test
+    TOKENS = { "A" => "tok-a", "B" => "tok-b" }.freeze
+
+    def ws(name) = SlackMulti::Workspace.new(name: name, team_id: "T#{name.upcase}", token: { "env" => name.upcase }, blocked_channels: [])
+
+    def hub(script)
+        @calls = []
+        calls = @calls
+        SlackMulti::Hub.new(workspaces: [ws("a"), ws("b")], token_resolver: FakeTokens.new(TOKENS),
+                            client_factory: ->(t) { ScriptedClient.new(t, script, calls) })
+    end
+
+    def m(ts, text) = { "channel" => { "id" => "C1" }, "ts" => ts, "text" => text }
+    def resp(*ms) = { "ok" => true, "messages" => { "total" => ms.size, "matches" => ms } }
+
+    def test_any_transport_failure_in_one_workspace_is_its_error_entry
+        failures = [OpenSSL::SSL::SSLError.new("certificate verify failed"), Net::HTTPBadResponse.new("wrong status line"),
+                    IOError.new("closed stream"), Errno::ECONNRESET.new, Net::ReadTimeout.new,
+                    JSON::ParserError.new("unexpected token at '<html>tok-b'"), NoMethodError.new("undefined method 'dig'")]
+        failures.each do |err|
+            r = hub(%w[tok-a search.messages] => resp(m("1.0", "hi")), %w[tok-b search.messages] => err).search(query: "x")
+            a, b = r[:workspaces]
+            assert a[:ok], "#{err.class}: good workspace still answers"
+            assert_equal ["hi"], r[:matches].map { |x| x[:text] }
+            refute b[:ok], err.class.name
+            assert_includes b[:error], err.class.name
+            refute_includes b[:error], "tok-b", "no token or body in the error"
+        end
+    end
+
+    def test_permalink_network_failure_after_a_post_still_reports_the_post
+        [Errno::ECONNRESET, OpenSSL::SSL::SSLError, Net::ReadTimeout, RuntimeError].each do |err|
+            r = hub(%w[tok-a chat.postMessage] => { "ok" => true, "channel" => "C5", "ts" => "7.0" },
+                    %w[tok-a chat.getPermalink] => err).send_message(workspace: "a", channel: "C5", text: "hi")
+            assert r[:ok], err.name
+            assert_equal "7.0", r[:ts]
+            refute r.key?(:permalink)
+            assert_includes r[:permalink_error], err.name
+        end
+    end
+
+    def test_sort_score_keeps_each_workspace_ranking
+        script = { %w[tok-a search.messages] => resp(m("1.0", "a1"), m("9.0", "a2"), m("3.0", "a3")),
+                   %w[tok-b search.messages] => resp(m("2.0", "b1"), m("8.0", "b2")) }
+        r = hub(script).search(query: "x", sort: "score")
+        assert_equal %w[a1 b1 a2 b2 a3], r[:matches].map { |x| x[:text] }
+        assert_equal "score", @calls.first[2][:sort]
+        r = hub(script).search(query: "x")
+        assert_equal %w[9.0 8.0 3.0 2.0 1.0], r[:matches].map { |x| x[:ts] }
+        r = hub(script).search(query: "x", sort_dir: "asc")
+        assert_equal %w[1.0 2.0 3.0 8.0 9.0], r[:matches].map { |x| x[:ts] }
+    end
+
+    def test_repeated_workspace_in_the_subset_is_queried_once
+        r = hub(%w[tok-a search.messages] => resp(m("1.0", "hi"))).search(query: "x", workspaces: %w[a A TA])
+        assert_equal ["tok-a"], @calls.map(&:first)
+        assert_equal ["a"], r[:workspaces].map { |w| w[:workspace] }
+        assert_equal 1, r[:matches].size
+    end
+
+    def test_server_survives_a_tls_failure_in_one_workspace
+        h = hub(%w[tok-a search.messages] => resp(m("1.0", "hi")),
+                %w[tok-b search.messages] => OpenSSL::SSL::SSLError.new("certificate verify failed"))
+        input = StringIO.new([
+            { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search", arguments: { query: "q" } } },
+            { jsonrpc: "2.0", id: 2, method: "ping" },
+        ].map { |x| JSON.generate(x) }.join("\n") + "\n")
+        out = StringIO.new
+        SlackMulti::McpServer.new(h, input: input, output: out).run
+        replies = out.string.lines.map { |l| JSON.parse(l) }
+        assert_equal [1, 2], replies.map { |x| x["id"] }
+        body = JSON.parse(replies[0]["result"]["content"][0]["text"])
+        assert_equal [true, false], body["workspaces"].map { |w| w["ok"] }
+    end
+end
+
+class SlackClientTest < Minitest::Test
+    Res = Struct.new(:code, :body, :headers) do
+        def [](k) = (headers || {})[k]
+    end
+
+    def client(*replies)
+        @sent = []
+        @slept = []
+        sent = @sent
+        SlackMulti::SlackClient.new("tok-z", transport: ->(uri, form) { sent << [uri.path, form]; replies.shift },
+                                             sleeper: ->(s) { @slept << s })
+    end
+
+    def ok(body = { "ok" => true }) = Res.new("200", JSON.generate(body))
+
+    def test_tls_verification_and_timeouts_are_set
+        o = SlackMulti::SlackClient.new("t").http_options
+        assert o[:use_ssl]
+        assert_equal OpenSSL::SSL::VERIFY_PEER, o[:verify_mode]
+        assert_operator o[:open_timeout], :<=, 10
+        assert_operator o[:read_timeout], :<=, 30
+    end
+
+    def test_short_429_is_retried_once
+        c = client(Res.new("429", "", { "Retry-After" => "2" }), ok("ok" => true, "x" => 1))
+        assert_equal 1, c.call("auth.test")["x"]
+        assert_equal [2], @slept
+        assert_equal 2, @sent.size
+    end
+
+    def test_long_429_fails_fast_without_sleeping
+        c = client(Res.new("429", "", { "Retry-After" => "30" }))
+        e = assert_raises(SlackMulti::SlackError) { c.call("auth.test") }
+        assert_match(/auth.test: rate_limited/, e.message)
+        assert_empty @slept
+        assert_equal 1, @sent.size
+    end
+
+    def test_repeated_429_gives_up_after_one_retry
+        c = client(Res.new("429", "", { "Retry-After" => "1" }), Res.new("429", "", { "Retry-After" => "1" }), ok)
+        assert_raises(SlackMulti::SlackError) { c.call("auth.test") }
+        assert_equal [1], @slept
+        assert_equal 2, @sent.size
+    end
+
+    def test_bad_bodies_raise_a_clean_slack_error
+        ["<html>tok-z portal</html>", "[1,2]", "\"hello\"", "null", ""].each do |raw|
+            e = assert_raises(SlackMulti::SlackError, raw) { client(Res.new("200", raw)).call("auth.test") }
+            assert_match(/\Aauth.test: HTTP 200 /, e.message)
+            refute_includes e.message, "tok-z"
+        end
+    end
+
+    def test_slack_error_without_error_field
+        e = assert_raises(SlackMulti::SlackError) { client(ok("ok" => false)).call("auth.test") }
+        assert_equal "auth.test: unknown_error", e.message
+    end
+end
