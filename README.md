@@ -248,6 +248,8 @@ The server refuses to start if the file is missing, unreadable, or invalid:
 - bad YAML, YAML tags, or more than one YAML document;
 - a key that appears twice in the same mapping (YAML keeps only the last one, so a
   second `blocked_channels` would silently replace the first list);
+- a YAML merge key (`<<`) anywhere in the file, and YAML anchors or aliases
+  (`&a`, `*a`), since both can replace keys that are already set;
 - a token value anywhere in the file (see above);
 - a top level that is not a mapping with a `workspaces` list, or any other
   top-level key;
