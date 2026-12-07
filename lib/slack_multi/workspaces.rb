@@ -167,6 +167,11 @@ module SlackMulti
     # Every mapping in the parsed tree is checked, at any depth. Keys are compared as
     # written. The walk uses a stack, not recursion. A token-shaped key is refused as
     # a token, so the message never shows one.
+    #
+    # A merge key (`<<`, quoted or not, with a mapping or a list of mappings) is
+    # refused too: the parser applies it while loading, so it could replace
+    # blocked_channels or the whole workspaces list without a repeat ever showing
+    # up here. Anchors and aliases (`&a`, `*a`) are already refused by the parser.
     def self.check_duplicate_keys(path, stream)
         stack = [stream]
         until stack.empty?
@@ -177,6 +182,10 @@ module SlackMulti
             node.children.each_slice(2) do |key, _|
                 next unless key.is_a?(Psych::Nodes::Scalar)
                 raise token_error(path) if key.value.match?(TOKEN_PATTERN)
+                if key.value == "<<"
+                    raise ConfigError, "#{path}: merge key '<<' is not allowed " \
+                                       "(it would silently replace keys that are already set)"
+                end
                 if seen[key.value]
                     raise ConfigError, "#{path}: duplicate key '#{key_label(key.value)}' in one mapping " \
                                        "(YAML would keep only the last one)"
