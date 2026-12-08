@@ -164,6 +164,8 @@ module SlackMulti
         check_duplicate_keys(path, stream)
         YAML.safe_load(text, filename: path) || {}
     rescue Errno::ENOENT
+        # A symlink that points nowhere is a broken setup, not a missing file.
+        raise ConfigError, "#{path}: config symlink points to a missing file" if File.symlink?(path)
         raise ConfigMissing, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
     rescue SystemCallError => e
         raise ConfigError, "#{path}: cannot read config: #{e.class.name.split("::").last}"

@@ -5,6 +5,7 @@ require "json"
 require "open3"
 require "rbconfig"
 require "tmpdir"
+require "fileutils"
 require "slack_multi/mcp_server"
 
 # With no config file the server still starts, so a client (or a directory that
@@ -149,8 +150,8 @@ class NoConfigTest < Minitest::Test
         refute hub.respond_to?(:to_str), "never pretends to be a string"
     end
 
-    def check_unreadable(path)
-        out, err, status = run_bin({ "SLACK_MULTI_CONFIG" => path })
+    def check_unreadable(path, env = { "SLACK_MULTI_CONFIG" => path })
+        out, err, status = run_bin(env)
         assert_equal 1, status.exitstatus, err
         assert_equal "", out
         yield err
@@ -177,6 +178,26 @@ class NoConfigTest < Minitest::Test
         end
     end
 
+    # A HOME whose default config path is set up by the block. Something is at the
+    # default path, so the server must not start unconfigured.
+    def at_default_path
+        Dir.mktmpdir do |home|
+            path = File.join(home, ".config", "slack-multi", "workspaces.yml")
+            FileUtils.mkdir_p(File.dirname(path))
+            yield path, { "SLACK_MULTI_CONFIG" => nil, "XDG_CONFIG_HOME" => "", "HOME" => home }
+        end
+    end
+
+    # A dangling symlink at the default path is a broken setup, not a fresh install.
+    def test_default_path_dangling_symlink_exits_1
+        at_default_path do |path, env|
+            File.symlink(File.join(File.dirname(path), "gone.yml"), path)
+            check_unreadable(path, env) do |err|
+                assert_equal "slack-multi: #{path}: config symlink points to a missing file\n", err
+            end
+        end
+    end
+
     def check_explicit_missing(path)
         out, err, status = run_bin({ "SLACK_MULTI_CONFIG" => path })
         assert_equal 1, status.exitstatus, err
@@ -195,7 +216,9 @@ class NoConfigTest < Minitest::Test
         Dir.mktmpdir do |d|
             link = File.join(d, "link.yml")
             File.symlink(File.join(d, "gone.yml"), link)
-            check_explicit_missing(link)
+            check_unreadable(link) do |err|
+                assert_equal "slack-multi: #{link}: config symlink points to a missing file\n", err
+            end
         end
     end
 
