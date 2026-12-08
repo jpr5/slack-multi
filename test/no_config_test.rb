@@ -23,6 +23,11 @@ class NoConfigTest < Minitest::Test
           params: { name: "send_message", arguments: { workspace: "w", channel: "C1", text: "x" } } },
     ].freeze
 
+    def tool_error(path)
+        "error: #{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml); " \
+            "restart the server after creating it (it reads the config only when it starts)"
+    end
+
     def run_bin(env)
         input = REQUESTS.map { |r| JSON.generate(r) }.join("\n") + "\n"
         Open3.capture3(env, RbConfig.ruby, BIN, stdin_data: input)
@@ -44,7 +49,7 @@ class NoConfigTest < Minitest::Test
         replies[2..].each do |r|
             assert_nil r["error"], "a tool error, not a JSON-RPC error"
             assert_equal true, r.dig("result", "isError")
-            assert_equal "error: #{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)",
+            assert_equal tool_error(path),
                          r.dig("result", "content", 0, "text")
         end
     end
@@ -134,7 +139,7 @@ class NoConfigTest < Minitest::Test
             replies.zip(tools).each do |r, t|
                 assert_nil r["error"], "#{t["name"]}: a tool error, not a JSON-RPC error"
                 assert_equal true, r.dig("result", "isError"), t["name"]
-                assert_equal "error: #{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)",
+                assert_equal tool_error(path),
                              r.dig("result", "content", 0, "text"), t["name"]
             end
         end
@@ -202,8 +207,7 @@ class NoConfigTest < Minitest::Test
         out, err, status = run_bin({ "SLACK_MULTI_CONFIG" => path })
         assert_equal 1, status.exitstatus, err
         assert_equal "", out
-        assert_equal "slack-multi: #{path}: config file not found " \
-                     "(set SLACK_MULTI_CONFIG, or see workspaces.example.yml)\n", err
+        assert_equal "slack-multi: #{path}: config file not found (named by SLACK_MULTI_CONFIG)\n", err
     end
 
     # Only the default path may be missing. A path set in SLACK_MULTI_CONFIG names a
