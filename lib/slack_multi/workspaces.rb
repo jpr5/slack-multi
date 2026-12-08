@@ -8,6 +8,9 @@ module SlackMulti
     # line, names the file, and never includes a token value.
     class ConfigError < ArgumentError; end
 
+    # The config file does not exist. The server still starts (see bin/slack-multi-mcp).
+    class ConfigMissing < ConfigError; end
+
     # A Slack conversation ID: C (channel), G (private channel or group DM) or D (DM),
     # upper-case letters and digits only. Channel names (#general) and user IDs
     # (U..., W...) are not conversation IDs.
@@ -153,7 +156,7 @@ module SlackMulti
         check_duplicate_keys(path, stream)
         YAML.safe_load(text, filename: path) || {}
     rescue Errno::ENOENT
-        raise ConfigError, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
+        raise ConfigMissing, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
     rescue SystemCallError => e
         raise ConfigError, "#{path}: cannot read config: #{e.class.name.split("::").last}"
     rescue Psych::DisallowedClass => e

@@ -380,4 +380,17 @@ module SlackMulti
             permalink.to_s[/[?&]thread_ts=([\d.]+)/, 1]
         end
     end
+
+    # Stands in for Hub when there is no config file, so the server can still
+    # answer initialize and tools/list. Every tool call fails with the config
+    # error, which McpServer#call_tool returns as a tool error.
+    class UnconfiguredHub
+        def initialize(message)
+            @message = message
+        end
+
+        %i[search read_channel read_thread get_reactions send_message add_reaction list_workspaces].each do |name|
+            define_method(name) { |**| raise UsageError, @message }
+        end
+    end
 end
