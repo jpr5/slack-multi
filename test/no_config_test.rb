@@ -54,6 +54,51 @@ class NoConfigTest < Minitest::Test
         end
     end
 
+    def initialize_reply(env)
+        out, err, status = Open3.capture3(env, RbConfig.ruby, BIN, stdin_data: JSON.generate(REQUESTS[0]) + "\n")
+        assert_equal 0, status.exitstatus, err
+        [JSON.parse(out.lines.first)["result"], err]
+    end
+
+    # Running unconfigured is reported at connect time too, in the initialize
+    # result's instructions (which clients may show to the user or the model).
+    def test_unconfigured_initialize_has_instructions
+        Dir.mktmpdir do |home|
+            path = File.join(home, ".config", "slack-multi", "workspaces.yml")
+            result, = initialize_reply({ "SLACK_MULTI_CONFIG" => nil, "XDG_CONFIG_HOME" => "", "HOME" => home })
+            text = result["instructions"]
+            assert_kind_of String, text
+            assert_includes text, path
+            assert_includes text, "workspaces.example.yml"
+            assert_includes text, "SLACK_MULTI_CONFIG"
+            assert_match(/restart/, text)
+        end
+    end
+
+    # With a valid config the binary uses the real Hub: initialize has no
+    # instructions, nothing goes to stderr, and a tool call reaches the workspace
+    # (every tool calls Slack, so the token source here is an unset variable: the
+    # call fails inside the workspace, before any network request).
+    def test_valid_config_uses_real_hub
+        Dir.mktmpdir do |d|
+            cfg = File.join(d, "workspaces.yml")
+            File.write(cfg, "workspaces:\n  - name: w\n    token:\n      env: SLACK_MULTI_TEST_UNSET_TOKEN\n")
+            File.chmod(0o600, cfg)
+            env = { "SLACK_MULTI_CONFIG" => cfg, "SLACK_MULTI_TEST_UNSET_TOKEN" => nil }
+            result, err = initialize_reply(env)
+            assert_equal "", err
+            refute result.key?("instructions"), "configured: no instructions"
+
+            out, err, status = run_bin(env)
+            assert_equal 0, status.exitstatus, err
+            reply = out.lines.map { |l| JSON.parse(l) }.find { |r| r["id"] == 3 }
+            data = JSON.parse(reply.dig("result", "content", 0, "text"))
+            assert_equal "w", data.dig("workspaces", 0, "workspace")
+            assert_equal false, data.dig("workspaces", 0, "ok")
+            refute_match(/config file not found/, data.dig("workspaces", 0, "error"))
+        end
+    end
+
     def check_explicit_missing(path)
         out, err, status = run_bin({ "SLACK_MULTI_CONFIG" => path })
         assert_equal 1, status.exitstatus, err

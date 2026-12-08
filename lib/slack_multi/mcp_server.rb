@@ -124,8 +124,11 @@ module SlackMulti
             end
         end
 
-        def initialize(hub, input: $stdin, output: $stdout, log: $stderr, max_line: MAX_LINE)
+        # instructions: optional text for the initialize result (the MCP field that
+        # tells the client how to use the server). nil leaves the field out.
+        def initialize(hub, instructions: nil, input: $stdin, output: $stdout, log: $stderr, max_line: MAX_LINE)
             @hub = hub
+            @instructions = instructions
             @in = input
             @out = output
             @log = log
@@ -219,9 +222,11 @@ module SlackMulti
             case method
             when "initialize"
                 requested = params["protocolVersion"]
-                { protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.include?(requested) ? requested : PROTOCOL_VERSION,
-                  capabilities: { tools: {} },
-                  serverInfo: { name: "slack-multi", version: "1.0.0" } }
+                result = { protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.include?(requested) ? requested : PROTOCOL_VERSION,
+                           capabilities: { tools: {} },
+                           serverInfo: { name: "slack-multi", version: "1.0.0" } }
+                result[:instructions] = @instructions if @instructions
+                result
             when "ping" then {}
             when "tools/list" then { tools: TOOLS }
             when "tools/call" then call_tool(params)
