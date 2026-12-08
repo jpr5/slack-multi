@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1 (unreleased)
+
+- With no config file, the server now starts instead of exiting with status 1. It
+  answers `initialize` and `tools/list` as usual, so MCP directories (Glama and
+  others) that start it without a config can list its tools. Each tool call returns
+  a tool error that names the missing file, and the same message goes to stderr at
+  start. A config file that exists but is unreadable or invalid still stops the
+  server with status 1.
+
 ## 1.0.0 (Dec 8, 2026)
 
 First stable release. Published to MCP directories (the official MCP Registry,

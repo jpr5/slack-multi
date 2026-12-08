@@ -243,7 +243,11 @@ Where the config file is found, first match wins:
 
 An empty variable counts as unset, and so does a relative `XDG_CONFIG_HOME`.
 
-The server refuses to start if the file is missing, unreadable, or invalid:
+If the file is missing, the server still starts, so a client or an MCP directory can
+run `initialize` and `tools/list`. It prints `slack-multi: <file>: config file not
+found ...` to stderr, and every tool call returns that error as a tool error.
+
+The server refuses to start if the file is unreadable or invalid:
 
 - bad YAML, YAML tags, or more than one YAML document;
 - a key that appears twice in the same mapping (YAML keeps only the last one, so a
