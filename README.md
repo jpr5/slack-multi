@@ -243,11 +243,19 @@ Where the config file is found, first match wins:
 
 An empty variable counts as unset, and so does a relative `XDG_CONFIG_HOME`.
 
-If the file is missing, the server still starts, so a client or an MCP directory can
-run `initialize` and `tools/list`. It prints `slack-multi: <file>: config file not
-found ...` to stderr, and every tool call returns that error as a tool error.
+If there is no file at the default path (2 or 3), the server still starts, so a
+client or an MCP directory can run `initialize` and `tools/list`. It prints
+`slack-multi: <file>: config file not found ...; tool calls fail until it exists and
+the server is restarted` to stderr. The `initialize` result carries `instructions`
+that name the missing file and say how to create it, and every tool call returns the
+error as a tool error. The server reads the config only when it starts, so restart it
+after you create the file.
 
-The server refuses to start if the file is unreadable or invalid:
+A file named by `SLACK_MULTI_CONFIG` must exist. If it does not (or it is a symlink
+to nothing), the server refuses to start.
+
+The server refuses to start if the file is unreadable (for example, no read
+permission, or a directory) or invalid:
 
 - bad YAML, YAML tags, or more than one YAML document;
 - a key that appears twice in the same mapping (YAML keeps only the last one, so a

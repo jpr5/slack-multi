@@ -2,12 +2,15 @@
 
 ## 1.0.1 (unreleased)
 
-- With no config file, the server now starts instead of exiting with status 1. It
-  answers `initialize` and `tools/list` as usual, so MCP directories (Glama and
-  others) that start it without a config can list its tools. Each tool call returns
-  a tool error that names the missing file, and the same message goes to stderr at
-  start. A config file that exists but is unreadable or invalid still stops the
-  server with status 1.
+- With no config file at the default path, the server now starts instead of exiting
+  with status 1. It answers `initialize` and `tools/list` as usual, so MCP
+  directories (Glama and others) that start it without a config can list its tools.
+  The `initialize` result carries `instructions` that name the missing file, say how
+  to create it, and say to restart the server afterwards. Each tool call returns a
+  tool error that names the missing file, and the same message goes to stderr at
+  start. A file named by `SLACK_MULTI_CONFIG` must still exist: if it is missing,
+  the server exits with status 1 as before. A config file that exists but is
+  unreadable or invalid also still stops the server with status 1.
 
 ## 1.0.0 (Dec 8, 2026)
 
