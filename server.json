@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.jpr5/slack-multi",
+  "title": "slack-multi",
+  "description": "Search, read and post across all your Slack workspaces at once, using your own user tokens.",
+  "version": "0.3.0",
+  "websiteUrl": "https://github.com/jpr5/slack-multi#quick-start",
+  "repository": {
+    "url": "https://github.com/jpr5/slack-multi",
+    "source": "github"
+  }
+}
