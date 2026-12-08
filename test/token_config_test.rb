@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "fileutils"
 require "open3"
 require "rbconfig"
 require "tmpdir"
@@ -216,8 +217,11 @@ class BinConfigErrorTest < Minitest::Test
             bad = File.join(d, "bad.yml")
             File.write(bad, "workspaces: [\n")
             File.chmod(0o600, bad) # else a umask 002 run adds the group-writable warning line
+            default = File.join(d, ".config", "slack-multi", "workspaces.yml")
+            FileUtils.mkdir_p(File.dirname(default))
+            FileUtils.cp(bad, default)
+            # A missing file does not stop the server: see no_config_test.rb.
             [
-                { "SLACK_MULTI_CONFIG" => File.join(d, "missing.yml") },
                 { "SLACK_MULTI_CONFIG" => bad },
                 { "SLACK_MULTI_CONFIG" => nil, "XDG_CONFIG_HOME" => "", "HOME" => d },
             ].each do |env|

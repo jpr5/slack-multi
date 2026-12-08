@@ -5,8 +5,14 @@ require_relative "token_source"
 
 module SlackMulti
     # A config file that is missing, unreadable, or malformed. Its message is one
-    # line, names the file, and never includes a token value.
+    # line, names the file, and never includes a token value. The server exits 1 on
+    # any ConfigError, except a ConfigMissing for the default path.
     class ConfigError < ArgumentError; end
+
+    # The config file does not exist. At the default path the server still starts,
+    # and each tool call returns this error; a missing SLACK_MULTI_CONFIG path stops
+    # it with status 1 (see bin/slack-multi-mcp).
+    class ConfigMissing < ConfigError; end
 
     # A Slack conversation ID: C (channel), G (private channel or group DM) or D (DM),
     # upper-case letters and digits only. Channel names (#general) and user IDs
@@ -36,11 +42,16 @@ module SlackMulti
     # ~/.config/slack-multi/workspaces.yml. Empty values count as unset, and so does a
     # relative XDG_CONFIG_HOME (the XDG spec says to ignore one).
     def self.config_path(env = ENV)
-        explicit = env["SLACK_MULTI_CONFIG"].to_s
-        return explicit unless explicit.empty?
+        return env["SLACK_MULTI_CONFIG"] if config_explicit?(env)
         xdg = env["XDG_CONFIG_HOME"].to_s
         base = xdg.start_with?("/") ? xdg : File.expand_path("~/.config")
         File.join(base, "slack-multi", "workspaces.yml")
+    end
+
+    # True when SLACK_MULTI_CONFIG names the config file. That file must exist; only
+    # the default path may be missing (see bin/slack-multi-mcp).
+    def self.config_explicit?(env = ENV)
+        !env["SLACK_MULTI_CONFIG"].to_s.empty?
     end
 
     # The config file lives outside the repo. It names each workspace and says where
@@ -153,7 +164,9 @@ module SlackMulti
         check_duplicate_keys(path, stream)
         YAML.safe_load(text, filename: path) || {}
     rescue Errno::ENOENT
-        raise ConfigError, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
+        # A symlink that points nowhere is a broken setup, not a missing file.
+        raise ConfigError, "#{path}: config symlink points to a missing file" if File.symlink?(path)
+        raise ConfigMissing, "#{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)"
     rescue SystemCallError => e
         raise ConfigError, "#{path}: cannot read config: #{e.class.name.split("::").last}"
     rescue Psych::DisallowedClass => e
