@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 (Dec 8, 2026)
+
+First stable release. Published to MCP directories (the official MCP Registry,
+Glama, mcp.so). No code change from 0.3.0 except the version the server reports.
+
 ## 0.3.0 (Hardening)
 
 Breaking changes:
