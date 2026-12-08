@@ -248,11 +248,14 @@ client or an MCP directory can run `initialize` and `tools/list`. It prints
 `slack-multi: <file>: config file not found ...; tool calls fail until it exists and
 the server is restarted` to stderr. The `initialize` result carries `instructions`
 that name the missing file and say how to create it, and every tool call returns the
-error as a tool error. The server reads the config only when it starts, so restart it
-after you create the file.
+error as a tool error, with a reminder to restart the server. The server reads the
+config only when it starts, so restart it after you create the file.
 
-A file named by `SLACK_MULTI_CONFIG` must exist. If it does not (or it is a symlink
-to nothing), the server refuses to start.
+A file named by `SLACK_MULTI_CONFIG` must exist. If it does not, the server prints
+`slack-multi: <file>: config file not found (named by SLACK_MULTI_CONFIG)` and
+refuses to start. A symlink to nothing, at either path, is a broken setup and not a
+missing file: the server prints `config symlink points to a missing file` and
+refuses to start.
 
 The server refuses to start if the file is unreadable (for example, no read
 permission, or a directory) or invalid:

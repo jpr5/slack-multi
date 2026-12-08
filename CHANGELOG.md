@@ -7,9 +7,12 @@
   directories (Glama and others) that start it without a config can list its tools.
   The `initialize` result carries `instructions` that name the missing file, say how
   to create it, and say to restart the server afterwards. Each tool call returns a
-  tool error that names the missing file, and the same message goes to stderr at
-  start. A file named by `SLACK_MULTI_CONFIG` must still exist: if it is missing,
-  the server exits with status 1 as before. A config file that exists but is
+  tool error that names the missing file and says to restart the server after
+  creating it; stderr gets a similar message at start. A file named by
+  `SLACK_MULTI_CONFIG` must still exist: if it is missing, the server exits with
+  status 1 as before, and the message says the path came from `SLACK_MULTI_CONFIG`.
+  A symlink to a missing file, at either path, also exits with status 1
+  (`config symlink points to a missing file`). A config file that exists but is
   unreadable or invalid also still stops the server with status 1.
 
 ## 1.0.0 (Dec 8, 2026)
