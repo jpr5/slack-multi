@@ -99,6 +99,56 @@ class NoConfigTest < Minitest::Test
         end
     end
 
+    # A valid value for each required argument any tool declares. A tool with a
+    # required argument not listed here fails the test, so the list stays complete.
+    VALID_ARGS = {
+        "query" => "x", "workspace" => "w", "channel" => "C0123ABCD", "ts" => "1712345678.000100",
+        "text" => "x", "emoji" => "white_check_mark",
+    }.freeze
+
+    # Every tool that tools/list returns, called with valid arguments, gets the
+    # config error as a tool error (never a JSON-RPC or internal error).
+    def test_every_listed_tool_returns_config_error
+        Dir.mktmpdir do |home|
+            env = { "SLACK_MULTI_CONFIG" => nil, "XDG_CONFIG_HOME" => "", "HOME" => home }
+            path = File.join(home, ".config", "slack-multi", "workspaces.yml")
+            list = JSON.generate({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n"
+            out, err, status = Open3.capture3(env, RbConfig.ruby, BIN, stdin_data: list)
+            assert_equal 0, status.exitstatus, err
+            tools = JSON.parse(out)["result"]["tools"]
+            refute_empty tools
+
+            calls = tools.each_with_index.map do |t, i|
+                required = t.dig("inputSchema", "required") || []
+                missing = required - VALID_ARGS.keys
+                assert_empty missing, "#{t["name"]}: add a valid value for #{missing.inspect} to VALID_ARGS"
+                args = VALID_ARGS.slice(*required)
+                JSON.generate({ jsonrpc: "2.0", id: i + 1, method: "tools/call", params: { name: t["name"], arguments: args } })
+            end
+            out, err, status = Open3.capture3(env, RbConfig.ruby, BIN, stdin_data: calls.join("\n") + "\n")
+            assert_equal 0, status.exitstatus, err
+            replies = out.lines.map { |l| JSON.parse(l) }
+            assert_equal tools.size, replies.size
+            replies.zip(tools).each do |r, t|
+                assert_nil r["error"], "#{t["name"]}: a tool error, not a JSON-RPC error"
+                assert_equal true, r.dig("result", "isError"), t["name"]
+                assert_equal "error: #{path}: config file not found (set SLACK_MULTI_CONFIG, or see workspaces.example.yml)",
+                             r.dig("result", "content", 0, "text"), t["name"]
+            end
+        end
+    end
+
+    # The unconfigured hub has no list of tool names to keep in step with the
+    # server: any tool method, including one added later, raises the config error.
+    def test_unconfigured_hub_refuses_any_tool_method
+        require "slack_multi/hub"
+        hub = SlackMulti::UnconfiguredHub.new("no config")
+        e = assert_raises(SlackMulti::UsageError) { hub.some_future_tool(workspace: "w") }
+        assert_equal "no config", e.message
+        assert hub.respond_to?(:some_future_tool)
+        refute hub.respond_to?(:to_str), "never pretends to be a string"
+    end
+
     def check_explicit_missing(path)
         out, err, status = run_bin({ "SLACK_MULTI_CONFIG" => path })
         assert_equal 1, status.exitstatus, err

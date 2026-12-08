@@ -383,14 +383,23 @@ module SlackMulti
 
     # Stands in for Hub when there is no config file, so the server can still
     # answer initialize and tools/list. Every tool call fails with the config
-    # error, which McpServer#call_tool returns as a tool error.
+    # error, which McpServer#call_tool returns as a tool error. It keeps no list of
+    # tool names: any method Object does not define raises the config error, so a
+    # tool added to the server later gets it too. Conversion methods (to_str,
+    # to_ary and so on) are not answered, so the hub never passes for a string or
+    # an array.
     class UnconfiguredHub
         def initialize(message)
             @message = message
         end
 
-        %i[search read_channel read_thread get_reactions send_message add_reaction list_workspaces].each do |name|
-            define_method(name) { |**| raise UsageError, @message }
+        def method_missing(name, *_args, **_kwargs, &_block)
+            return super if name.start_with?("to_")
+            raise UsageError, @message
+        end
+
+        def respond_to_missing?(name, include_private = false)
+            !name.start_with?("to_") || super
         end
     end
 end
