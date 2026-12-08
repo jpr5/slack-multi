@@ -10,8 +10,14 @@ require "slack_multi/mcp_server"
 begin
     hub = SlackMulti::Hub.new(workspaces: SlackMulti.load_workspaces)
 rescue SlackMulti::ConfigMissing => e
-    # No config file: still answer initialize and tools/list (MCP directories start
-    # the server this way to list its tools). Each tool call returns this error.
+    # SLACK_MULTI_CONFIG names a file the user meant to use: a missing one is an error.
+    if SlackMulti.config_explicit?
+        warn "slack-multi: #{e.message}"
+        exit 1
+    end
+    # No config file at the default path: still answer initialize and tools/list
+    # (MCP directories start the server this way to list its tools). Each tool call
+    # returns this error.
     warn "slack-multi: #{e.message}; tool calls fail until it exists"
     hub = SlackMulti::UnconfiguredHub.new(e.message)
 rescue SlackMulti::ConfigError => e

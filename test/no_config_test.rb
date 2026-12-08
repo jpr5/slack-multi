@@ -54,10 +54,25 @@ class NoConfigTest < Minitest::Test
         end
     end
 
-    def test_explicit_path_missing
+    def check_explicit_missing(path)
+        out, err, status = run_bin({ "SLACK_MULTI_CONFIG" => path })
+        assert_equal 1, status.exitstatus, err
+        assert_equal "", out
+        assert_equal "slack-multi: #{path}: config file not found " \
+                     "(set SLACK_MULTI_CONFIG, or see workspaces.example.yml)\n", err
+    end
+
+    # Only the default path may be missing. A path set in SLACK_MULTI_CONFIG names a
+    # file the user meant to use, so a missing one stops the server before any reply.
+    def test_explicit_path_missing_exits_1
+        Dir.mktmpdir { |d| check_explicit_missing(File.join(d, "missing.yml")) }
+    end
+
+    def test_explicit_path_dangling_symlink_exits_1
         Dir.mktmpdir do |d|
-            path = File.join(d, "missing.yml")
-            check_no_config({ "SLACK_MULTI_CONFIG" => path }, path)
+            link = File.join(d, "link.yml")
+            File.symlink(File.join(d, "gone.yml"), link)
+            check_explicit_missing(link)
         end
     end
 

@@ -39,11 +39,16 @@ module SlackMulti
     # ~/.config/slack-multi/workspaces.yml. Empty values count as unset, and so does a
     # relative XDG_CONFIG_HOME (the XDG spec says to ignore one).
     def self.config_path(env = ENV)
-        explicit = env["SLACK_MULTI_CONFIG"].to_s
-        return explicit unless explicit.empty?
+        return env["SLACK_MULTI_CONFIG"] if config_explicit?(env)
         xdg = env["XDG_CONFIG_HOME"].to_s
         base = xdg.start_with?("/") ? xdg : File.expand_path("~/.config")
         File.join(base, "slack-multi", "workspaces.yml")
+    end
+
+    # True when SLACK_MULTI_CONFIG names the config file. That file must exist; only
+    # the default path may be missing (see bin/slack-multi-mcp).
+    def self.config_explicit?(env = ENV)
+        !env["SLACK_MULTI_CONFIG"].to_s.empty?
     end
 
     # The config file lives outside the repo. It names each workspace and says where
