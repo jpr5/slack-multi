@@ -153,6 +153,14 @@ class NoConfigTest < Minitest::Test
         assert_equal "no config", e.message
         assert hub.respond_to?(:some_future_tool)
         refute hub.respond_to?(:to_str), "never pretends to be a string"
+        assert_raises(NoMethodError) { hub.to_str }
+    end
+
+    # The version in server.json (the MCP Registry entry) matches the version the
+    # server reports.
+    def test_server_json_version_matches
+        server_json = JSON.parse(File.read(File.expand_path("../server.json", __dir__)))
+        assert_equal SlackMulti::VERSION, server_json["version"]
     end
 
     def check_unreadable(path, env = { "SLACK_MULTI_CONFIG" => path })
@@ -190,6 +198,13 @@ class NoConfigTest < Minitest::Test
             path = File.join(home, ".config", "slack-multi", "workspaces.yml")
             FileUtils.mkdir_p(File.dirname(path))
             yield path, { "SLACK_MULTI_CONFIG" => nil, "XDG_CONFIG_HOME" => "", "HOME" => home }
+        end
+    end
+
+    def test_default_path_directory_exits_1
+        at_default_path do |path, env|
+            Dir.mkdir(path, 0o700)
+            check_unreadable(path, env) { |err| assert_equal "slack-multi: #{path}: cannot read config: EISDIR\n", err }
         end
     end
 
