@@ -19,7 +19,7 @@ rescue SlackMulti::ConfigMissing => e
     # No config file at the default path: still answer initialize and tools/list
     # (MCP directories start the server this way to list its tools). Each tool call
     # returns this error.
-    warn "slack-multi: #{e.message}; tool calls fail until it exists"
+    warn "slack-multi: #{e.message}; tool calls fail until it exists and the server is restarted"
     hub = SlackMulti::UnconfiguredHub.new(e.message)
     path = SlackMulti.config_path
     instructions = "slack-multi is not configured: there is no config file at #{path}, so every tool call " \

@@ -4,6 +4,9 @@ require "json"
 require_relative "hub"
 
 module SlackMulti
+    # The version the server reports in initialize (serverInfo.version).
+    VERSION = "1.0.0"
+
     # Hand-rolled MCP server over stdio (newline-delimited JSON-RPC 2.0).
     # The only tools that write to Slack are send_message and add_reaction.
     class McpServer
@@ -224,7 +227,7 @@ module SlackMulti
                 requested = params["protocolVersion"]
                 result = { protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.include?(requested) ? requested : PROTOCOL_VERSION,
                            capabilities: { tools: {} },
-                           serverInfo: { name: "slack-multi", version: "1.0.0" } }
+                           serverInfo: { name: "slack-multi", version: VERSION } }
                 result[:instructions] = @instructions if @instructions
                 result
             when "ping" then {}

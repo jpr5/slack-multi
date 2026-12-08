@@ -5,6 +5,7 @@ require "json"
 require "open3"
 require "rbconfig"
 require "tmpdir"
+require "slack_multi/mcp_server"
 
 # With no config file the server still starts, so a client (or a directory that
 # inspects MCP servers) can run initialize and tools/list. Each tool call returns
@@ -31,11 +32,11 @@ class NoConfigTest < Minitest::Test
         assert_equal 0, status.exitstatus, err
         assert_equal "slack-multi: #{path}: config file not found " \
                      "(set SLACK_MULTI_CONFIG, or see workspaces.example.yml); " \
-                     "tool calls fail until it exists\n", err
+                     "tool calls fail until it exists and the server is restarted\n", err
         replies = out.lines.map { |l| JSON.parse(l) }
         assert_equal [1, 2, 3, 4], replies.map { |r| r["id"] }
 
-        assert_equal({ "name" => "slack-multi", "version" => "1.0.0" }, replies[0].dig("result", "serverInfo"))
+        assert_equal({ "name" => "slack-multi", "version" => SlackMulti::VERSION }, replies[0].dig("result", "serverInfo"))
         names = replies[1].dig("result", "tools").map { |t| t["name"] }
         assert_equal %w[search read_channel read_thread get_reactions send_message add_reaction list_workspaces], names
 
@@ -141,12 +142,39 @@ class NoConfigTest < Minitest::Test
     # The unconfigured hub has no list of tool names to keep in step with the
     # server: any tool method, including one added later, raises the config error.
     def test_unconfigured_hub_refuses_any_tool_method
-        require "slack_multi/hub"
         hub = SlackMulti::UnconfiguredHub.new("no config")
         e = assert_raises(SlackMulti::UsageError) { hub.some_future_tool(workspace: "w") }
         assert_equal "no config", e.message
         assert hub.respond_to?(:some_future_tool)
         refute hub.respond_to?(:to_str), "never pretends to be a string"
+    end
+
+    def check_unreadable(path)
+        out, err, status = run_bin({ "SLACK_MULTI_CONFIG" => path })
+        assert_equal 1, status.exitstatus, err
+        assert_equal "", out
+        yield err
+    end
+
+    # A config file that exists but cannot be read stops the server before any reply.
+    def test_unreadable_config_exits_1
+        skip "root can read a mode 000 file" if Process.euid.zero?
+        Dir.mktmpdir do |d|
+            path = File.join(d, "workspaces.yml")
+            File.write(path, "workspaces: []\n")
+            File.chmod(0o000, path)
+            check_unreadable(path) { |err| assert_equal "slack-multi: #{path}: cannot read config: EACCES\n", err }
+        ensure
+            File.chmod(0o600, path) if path && File.exist?(path)
+        end
+    end
+
+    def test_directory_as_config_exits_1
+        Dir.mktmpdir do |d|
+            path = File.join(d, "workspaces.yml")
+            Dir.mkdir(path, 0o700)
+            check_unreadable(path) { |err| assert_equal "slack-multi: #{path}: cannot read config: EISDIR\n", err }
+        end
     end
 
     def check_explicit_missing(path)

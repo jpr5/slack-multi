@@ -5,10 +5,13 @@ require_relative "token_source"
 
 module SlackMulti
     # A config file that is missing, unreadable, or malformed. Its message is one
-    # line, names the file, and never includes a token value.
+    # line, names the file, and never includes a token value. The server exits 1 on
+    # any ConfigError, except a ConfigMissing for the default path.
     class ConfigError < ArgumentError; end
 
-    # The config file does not exist. The server still starts (see bin/slack-multi-mcp).
+    # The config file does not exist. At the default path the server still starts,
+    # and each tool call returns this error; a missing SLACK_MULTI_CONFIG path stops
+    # it with status 1 (see bin/slack-multi-mcp).
     class ConfigMissing < ConfigError; end
 
     # A Slack conversation ID: C (channel), G (private channel or group DM) or D (DM),
