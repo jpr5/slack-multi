@@ -42,7 +42,7 @@ still answer. A call fails as a whole only when every workspace it ran in failed
 | `get_reactions(workspace, channel, ts)` | Reactions on one message. | `reactions.get` |
 | `send_message(workspace, channel, text, thread_ts?)` | Post a message as you. With `thread_ts` it replies in that thread and never broadcasts the reply to the channel. Returns `channel`, `ts`, and `permalink`. If the post succeeds but the permalink lookup fails, the result is still `ok: true` and carries `permalink_error` instead of `permalink`: the message was posted, so do not send it again. | `chat.postMessage`, `chat.getPermalink` |
 | `add_reaction(workspace, channel, ts, emoji)` | Add a reaction as you. `emoji` is the name without colons, for example `white_check_mark`. | `reactions.add` |
-| `open_conversation(workspace, users)` | Open the DM with one user, or the group DM with 2 to 8 users, as you. If it already exists, Slack returns the existing one. Returns `channel` (the conversation ID, to pass to `send_message` or `read_channel`), `kind` (`dm` or `group_dm`) and `users`. Without the scope it needs (`im:write` for a DM, `mpim:write` for a group DM), the error names that scope. If `blocked_channels` lists any DM (`D...`), every DM is refused; if it lists any `G...` ID, every group DM is refused (nothing is sent to Slack). | `conversations.open` |
+| `open_conversation(workspace, users)` | Open the DM with one user, or the group DM with 2 to 8 users, as you. If it already exists, Slack returns the existing one. Returns `channel` (the conversation ID, to pass to `send_message` or `read_channel`), `kind` (`dm` or `group_dm`) and `users`. Without the scope it needs (`im:write` for a DM, `mpim:write` for a group DM), the error names that scope. It refuses a DM or group DM that `blocked_channels` lists: before it opens anything, it reads the members of each blocked `D...` or `G...` ID (`im:read`, `mpim:read`) and refuses when the users given, plus you, are exactly those members. If it cannot read them, it refuses every DM (or every group DM) and the error names the scope to add. | `conversations.open` (`conversations.info`, `conversations.members` and `auth.test` for the blocklist check) |
 | `list_workspaces()` | Configured workspaces and whether each token works. | `auth.test` |
 
 ### Arguments
@@ -129,6 +129,8 @@ for these **user** scopes only:
 | `groups:history` | private channels |
 | `im:history` | DMs |
 | `mpim:history` | group DMs |
+| `im:read` | `open_conversation`: who a blocked DM is with |
+| `mpim:read` | `open_conversation`: who is in a blocked group DM |
 | `reactions:read` | `get_reactions` |
 | `chat:write` | `send_message` |
 | `reactions:write` | `add_reaction` |
@@ -136,7 +138,8 @@ for these **user** scopes only:
 | `mpim:write` | `open_conversation` with 2 to 8 users (a group DM) |
 
 The four write scopes are needed only for `send_message`, `add_reaction` and
-`open_conversation`. If you installed the app before they were added, add them under
+`open_conversation`; `im:read` and `mpim:read` only for `open_conversation` when
+`blocked_channels` lists a DM or a `G...` ID. If you installed the app before they were added, add them under
 **OAuth & Permissions** (or update the manifest) and reinstall the app to get a token
 that carries them. Without them those tools return `missing_scope` (for
 `open_conversation`, the error names the scope to add); the read tools still work.
@@ -367,11 +370,16 @@ warning comes before any error, and on its own does not stop the server. Run
   that takes a channel takes only conversation IDs, a blocked channel cannot be reached
   under its name or, for a DM, the other person's user ID. `open_conversation` takes
   user IDs, and Slack reopens a closed DM or group DM when it is opened. Its ID is
-  known only after that, so the check is made first, by kind: if `blocked_channels`
-  lists any DM (`D...`), `open_conversation` refuses every DM; if it lists any `G...`
-  ID (a group DM or an older private channel), it refuses every group DM. The error
-  names the blocked ID, and `conversations.open` is not called, so a blocked
-  conversation is never reopened.
+  known only after that, so the check is made first. For each blocked DM (`D...`)
+  or `G...` ID of the kind asked for, `open_conversation` reads its members, with the
+  token of the workspace that lists it (`conversations.info` for a DM, which needs
+  `im:read`; `conversations.members` for a group DM, which needs `mpim:read`). It
+  refuses when the users given, plus you, are exactly those members. These reads
+  open nothing, and their results are kept until the server restarts. If a read
+  fails (for example `missing_scope`), it refuses every DM (or every group DM), and
+  the error names the scope to add; a `G...` ID that is a private channel needs
+  `groups:read` instead. In every refusal `conversations.open` is not called, so a
+  blocked conversation is never reopened.
 - `send_message` never sets `reply_broadcast`, and refuses it as an argument. A thread
   reply stays in the thread.
 - There are no tools to edit, delete, or schedule messages.

@@ -9,9 +9,13 @@
   the app to use it. Without them, the `missing_scope` error names the scope to add.
   `kind` comes from Slack's reply, so your own ID plus one other person gives a DM.
   Slack reopens a closed conversation when it is opened, so the blocklist is
-  checked first: if `blocked_channels` lists any DM (`D...`), every DM is refused,
-  and if it lists any `G...` ID, every group DM is refused, before
-  `conversations.open` is called.
+  checked first. The hub reads the members of each blocked DM (`D...`) or `G...`
+  ID with `conversations.info` or `conversations.members`, and refuses only when
+  the users given, plus you, are exactly those members. So a blocked DM with one
+  person does not stop a DM with someone else. These reads need the new user
+  scopes `im:read` and `mpim:read`, now in `slack-app-manifest.json`. If a read
+  fails, every DM (or every group DM) is refused, and the error names the scope to
+  add. Your own user ID and the members are read once per server process.
 - With no config file at the default path, the server now starts instead of exiting
   with status 1. It answers `initialize` and `tools/list` as usual, so MCP
   directories (Glama and others) that start it without a config can list its tools.

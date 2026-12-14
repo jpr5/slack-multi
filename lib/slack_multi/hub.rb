@@ -49,6 +49,11 @@ module SlackMulti
                 (w.blocked_channels || []).each { |b| @blocked[b.to_s.strip.upcase] ||= w.name }
             end
             @blocked.freeze
+            # Per process: each workspace's own user ID (auth.test), and the sorted
+            # member IDs of each blocked DM or group DM (see blocked_members).
+            @callers = {}
+            @blocked_members = {}
+            @lookup_lock = Mutex.new
         end
 
         # Fixed and short, as for SlackClient: no token is shown. pp uses it too.
@@ -187,11 +192,12 @@ module SlackMulti
         #
         # conversations.open is not free of side effects: it reopens a DM or group
         # DM the user has closed. The hub cannot know the conversation's ID until
-        # Slack has opened it, so the blocklist is checked before the call by kind:
-        # if blocked_channels lists any DM (D...), every DM is refused; if it lists
-        # any G... ID (a group DM or an older private channel), every group DM is
-        # refused. A blocked conversation is thus never reopened. The ID Slack
-        # returns is checked again afterwards.
+        # Slack has opened it, so before the call it reads the members of each
+        # blocked DM (D...) or G... ID of the kind asked for, and refuses when the
+        # users asked for, with the caller added, are exactly those members. If it
+        # cannot read them, it refuses every conversation of that kind. A blocked
+        # conversation is thus never reopened. The ID Slack returns is checked
+        # again afterwards.
         def open_conversation(workspace:, users:)
             given = Array(users)
             unless given.size.between?(1, MAX_OPEN_USERS)
@@ -203,11 +209,10 @@ module SlackMulti
             end
             ws = find_workspace(workspace)
             one(ws) do |client|
-                me = client.call("auth.test")["user_id"]
-                raise SlackError, "auth.test: Slack returned no user ID" unless me.is_a?(String) && !me.empty?
+                me = caller_id(ws, client)
                 # Slack adds the caller itself, so [me, other] opens the DM with other.
                 expected = (ids - [me]).size > 1 ? "group_dm" : "dm"
-                if (refusal = open_refusal(expected))
+                if (refusal = open_refusal(expected, (ids + [me]).uniq.sort))
                     next { ok: false, error: refusal }
                 end
                 body = begin
@@ -275,15 +280,79 @@ module SlackMulti
             @blocked.key?(channel_id.to_s.strip.upcase)
         end
 
-        # The reason open_conversation must not open a conversation of this kind, or
-        # nil. A DM has a D... ID; a group DM has a G... ID.
-        def open_refusal(kind)
-            prefix, what = kind == "dm" ? ["D", "a DM"] : ["G", "a G... ID"]
-            hit = @blocked.keys.find { |id| id.start_with?(prefix) }
-            return nil unless hit
-            "blocked_channels lists #{what} (#{hit} in #{@blocked[hit]}), and the hub cannot tell which " \
-                "#{kind == "dm" ? "DM" : "group DM"} Slack would open before Slack opens (or reopens) it, " \
-                "so open_conversation refuses every #{kind == "dm" ? "DM" : "group DM"}"
+        # The reason open_conversation must not open a conversation of this kind
+        # with these members (the caller included, sorted), or nil. A DM has a D...
+        # ID; a group DM has a G... ID. A blocked ID whose members cannot be read
+        # refuses every conversation of its kind (fail closed).
+        def open_refusal(kind, members)
+            prefix, what = kind == "dm" ? ["D", "DM"] : ["G", "group DM"]
+            @blocked.each do |id, owner|
+                next unless id.start_with?(prefix)
+                begin
+                    blocked = blocked_members(id, owner)
+                rescue StandardError => e
+                    scope = kind == "dm" ? "im:read" : "mpim:read (groups:read if #{id} is a private channel)"
+                    return "could not read the members of the blocked #{what} #{id} (in #{owner}): #{safe_error(e)}. " \
+                           "Reading them needs the #{scope} user scope: add the #{kind == "dm" ? "im:read" : "mpim:read"} " \
+                           "user scope and reinstall the app. Until then open_conversation refuses every #{what}, " \
+                           "so that a blocked #{what} is never reopened"
+                end
+                if blocked == members
+                    return "the conversation with these users is the blocked #{what} #{id} (in #{owner}), " \
+                           "so open_conversation does not open it"
+                end
+            end
+            nil
+        end
+
+        # The workspace user's own ID, from auth.test, read once per process.
+        def caller_id(ws, client)
+            if (known = @lookup_lock.synchronize { @callers[ws.name] })
+                return known
+            end
+            me = client.call("auth.test")["user_id"]
+            raise SlackError, "auth.test: Slack returned no user ID" unless me.is_a?(String) && !me.empty?
+            @lookup_lock.synchronize { @callers[ws.name] = me }
+        end
+
+        # The sorted member IDs of a blocked DM or group DM, read once per process
+        # with the token of the workspace that lists it: conversations.info gives a
+        # DM's other user (the token's user is the second member), and
+        # conversations.members lists a group DM. Only reads; nothing is opened.
+        def blocked_members(id, owner)
+            if (known = @lookup_lock.synchronize { @blocked_members[id] })
+                return known
+            end
+            ws = @workspaces.find { |w| w.name == owner }
+            members = with_client(ws) do |client|
+                if id.start_with?("D")
+                    ch = client.call("conversations.info", channel: id)["channel"]
+                    user = ch.is_a?(Hash) ? ch["user"] : nil
+                    raise SlackError, "conversations.info: Slack returned no user for the DM" unless user.is_a?(String) && user.match?(USER_ID)
+                    [user, caller_id(ws, client)]
+                else
+                    group_members(client, id)
+                end
+            end
+            members = members.uniq.sort.freeze
+            @lookup_lock.synchronize { @blocked_members[id] = members }
+        end
+
+        def group_members(client, id)
+            members = []
+            cursor = nil
+            loop do
+                body = client.call("conversations.members", { channel: id, limit: 200, cursor: cursor }.compact)
+                page = body["members"]
+                unless page.is_a?(Array) && page.all? { |u| u.is_a?(String) && u.match?(USER_ID) }
+                    raise SlackError, "conversations.members: Slack returned no member list"
+                end
+                members.concat(page)
+                cursor = body.dig("response_metadata", "next_cursor")
+                break if cursor.to_s.empty?
+            end
+            raise SlackError, "conversations.members: Slack returned no members" if members.empty?
+            members
         end
 
         # dm or group_dm, from Slack's reply: is_im / is_mpim, else the ID prefix

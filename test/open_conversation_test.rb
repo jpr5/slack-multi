@@ -11,10 +11,15 @@ class OpenConversationTest < Minitest::Test
     ME = { "ok" => true, "user_id" => "U0ME" }.freeze
     AUTH = ["tok", "auth.test", {}].freeze
 
-    def hub(open: DM, blocked: [])
+    # Replies to the member lookups for blocked conversations.
+    BLOCKED_IM = { "ok" => true, "channel" => { "id" => "DBLOCKED", "is_im" => true, "user" => "U0USER1" } }.freeze
+    BLOCKED_MPIM = { "ok" => true, "members" => %w[U0ME U0USER1 U0USER2], "response_metadata" => { "next_cursor" => "" } }.freeze
+
+    def hub(open: DM, blocked: [], info: BLOCKED_IM, members: BLOCKED_MPIM)
         @calls = []
         calls = @calls
-        responses = { %w[tok auth.test] => ME, %w[tok conversations.open] => open }
+        responses = { %w[tok auth.test] => ME, %w[tok conversations.open] => open,
+                      %w[tok conversations.info] => info, %w[tok conversations.members] => members }
         SlackMulti::Hub.new(
             workspaces: [SlackMulti::Workspace.new(name: "a", token: { "env" => "A" }, blocked_channels: blocked)],
             token_resolver: FakeTokens.new({ "A" => "tok" }),
@@ -146,27 +151,85 @@ class OpenConversationTest < Minitest::Test
 
     # Review fixes: a blocked conversation is refused before conversations.open.
 
-    def test_a_blocked_dm_is_refused_before_slack_opens_anything
+    # A blocked DM or group DM is refused only when the users asked for, with the
+    # caller added, are exactly its members. Its members are read before
+    # conversations.open, so a blocked conversation is never opened.
+    
+    def opened? = @calls.any? { |c| c[1] == "conversations.open" }
+    
+    def test_a_blocked_dm_with_the_same_user_is_refused_and_never_opened
         r = hub(blocked: ["DBLOCKED"]).open_conversation(workspace: "a", users: ["U0USER1"])
         assert_equal false, r[:ok]
-        assert_match(/blocked_channels lists a DM \(DBLOCKED in a\)/, r[:error])
+        assert_match(/is the blocked DM DBLOCKED \(in a\)/, r[:error])
         refute r.key?(:channel)
-        refute(@calls.any? { |c| c[1] == "conversations.open" })
+        refute opened?
+        assert_includes @calls, ["tok", "conversations.info", { channel: "DBLOCKED" }]
     end
-
-    def test_a_blocked_group_dm_is_refused_before_slack_opens_anything
-        r = hub(open: GROUP, blocked: ["GBLOCKED"]).open_conversation(workspace: "a", users: users(2))
+    
+    def test_a_blocked_dm_with_one_user_does_not_stop_a_dm_with_another
+        r = hub(blocked: ["DBLOCKED"]).open_conversation(workspace: "a", users: ["U0USER2"])
+        assert_equal true, r[:ok]
+        assert_equal "D0DM1", r[:channel]
+    end
+    
+    def test_a_blocked_group_dm_with_the_same_users_is_refused_and_never_opened
+        r = hub(open: GROUP, blocked: ["GBLOCKED"]).open_conversation(workspace: "a", users: %w[U0USER2 U0USER1 U0ME])
         assert_equal false, r[:ok]
-        assert_match(/blocked_channels lists a G\.\.\. ID \(GBLOCKED in a\)/, r[:error])
-        refute(@calls.any? { |c| c[1] == "conversations.open" })
+        assert_match(/is the blocked group DM GBLOCKED \(in a\)/, r[:error])
+        refute opened?
+        assert(@calls.any? { |c| c[1] == "conversations.members" && c[2][:channel] == "GBLOCKED" })
     end
-
+    
+    def test_a_blocked_group_dm_does_not_stop_a_group_dm_with_other_users
+        r = hub(open: GROUP, blocked: ["GBLOCKED"]).open_conversation(workspace: "a", users: %w[U0USER1 U0USER3])
+        assert_equal true, r[:ok]
+        assert_equal "G0GROUP1", r[:channel]
+        r = hub(open: GROUP, blocked: ["GBLOCKED"]).open_conversation(workspace: "a", users: users(3))
+        assert_equal true, r[:ok]
+    end
+    
     def test_a_blocked_dm_does_not_stop_a_group_dm
         r = hub(open: GROUP, blocked: ["DBLOCKED"]).open_conversation(workspace: "a", users: users(2))
         assert_equal true, r[:ok]
         assert_equal "G0GROUP1", r[:channel]
+        refute(@calls.any? { |c| c[1] == "conversations.info" })
     end
-
+    
+    def test_a_failed_dm_lookup_falls_back_to_refusing_every_dm_and_names_im_read
+        r = hub(blocked: ["DBLOCKED"], info: { error: "missing_scope" }).open_conversation(workspace: "a", users: ["U0USER2"])
+        assert_equal false, r[:ok]
+        assert_match(/could not read the members of the blocked DM DBLOCKED \(in a\): conversations\.info: missing_scope/, r[:error])
+        assert_match(/add the im:read user scope and reinstall the app/, r[:error])
+        assert_match(/refuses every DM/, r[:error])
+        refute opened?
+    end
+    
+    def test_a_failed_group_dm_lookup_falls_back_to_refusing_every_group_dm_and_names_mpim_read
+        r = hub(open: GROUP, blocked: ["GBLOCKED"], members: { error: "channel_not_found" })
+            .open_conversation(workspace: "a", users: %w[U0USER7 U0USER8])
+        assert_equal false, r[:ok]
+        assert_match(/could not read the members of the blocked group DM GBLOCKED \(in a\): conversations\.members: channel_not_found/, r[:error])
+        assert_match(/mpim:read user scope/, r[:error])
+        assert_match(/refuses every group DM/, r[:error])
+        refute opened?
+    end
+    
+    def test_a_malformed_dm_lookup_reply_falls_back_to_strict
+        r = hub(blocked: ["DBLOCKED"], info: { "ok" => true, "channel" => { "id" => "DBLOCKED" } })
+            .open_conversation(workspace: "a", users: ["U0USER2"])
+        assert_equal false, r[:ok]
+        assert_match(/refuses every DM/, r[:error])
+        refute opened?
+    end
+    
+    def test_caller_id_and_member_lookups_are_cached_per_process
+        h = hub(blocked: ["DBLOCKED"])
+        2.times { assert_equal true, h.open_conversation(workspace: "a", users: ["U0USER2"])[:ok] }
+        assert_equal 1, @calls.count { |c| c[1] == "auth.test" }
+        assert_equal 1, @calls.count { |c| c[1] == "conversations.info" }
+        assert_equal 2, @calls.count { |c| c[1] == "conversations.open" }
+    end
+    
     # Review fix: the 1-8 limit applies to the list as given, before duplicates go.
 
     def test_nine_ids_with_a_duplicate_are_refused_before_slack
