@@ -42,7 +42,7 @@ still answer. A call fails as a whole only when every workspace it ran in failed
 | `get_reactions(workspace, channel, ts)` | Reactions on one message. | `reactions.get` |
 | `send_message(workspace, channel, text, thread_ts?)` | Post a message as you. With `thread_ts` it replies in that thread and never broadcasts the reply to the channel. Returns `channel`, `ts`, and `permalink`. If the post succeeds but the permalink lookup fails, the result is still `ok: true` and carries `permalink_error` instead of `permalink`: the message was posted, so do not send it again. | `chat.postMessage`, `chat.getPermalink` |
 | `add_reaction(workspace, channel, ts, emoji)` | Add a reaction as you. `emoji` is the name without colons, for example `white_check_mark`. | `reactions.add` |
-| `open_conversation(workspace, users)` | Open the DM with one user, or the group DM with 2 to 8 users, as you. If it already exists, Slack returns the existing one. Returns `channel` (the conversation ID, to pass to `send_message` or `read_channel`), `kind` (`dm` or `group_dm`) and `users`. Without the scope it needs (`im:write` for a DM, `mpim:write` for a group DM), the error names that scope. A conversation listed in `blocked_channels` is refused. | `conversations.open` |
+| `open_conversation(workspace, users)` | Open the DM with one user, or the group DM with 2 to 8 users, as you. If it already exists, Slack returns the existing one. Returns `channel` (the conversation ID, to pass to `send_message` or `read_channel`), `kind` (`dm` or `group_dm`) and `users`. Without the scope it needs (`im:write` for a DM, `mpim:write` for a group DM), the error names that scope. If `blocked_channels` lists any DM (`D...`), every DM is refused; if it lists any `G...` ID, every group DM is refused (nothing is sent to Slack). | `conversations.open` |
 | `list_workspaces()` | Configured workspaces and whether each token works. | `auth.test` |
 
 ### Arguments
@@ -57,9 +57,11 @@ still answer. A call fails as a whole only when every workspace it ran in failed
   IDs from `search` results (`channel_id`) or from the channel's details in Slack;
   for a DM or group DM, `open_conversation` returns the ID.
 - `users` (for `open_conversation`) must be a list of 1 to 8 user IDs, `U...` or
-  `W...`, in upper case. One ID opens a DM, two to eight open a group DM. Duplicates
-  are removed. An empty list is an `invalid params` error. More than 8 IDs, or a
-  value that is not a user ID (a name, `@handle` or channel ID), is a tool error.
+  `W...`, in upper case. One other person opens a DM, two to eight open a group DM
+  (your own ID may be listed; Slack adds you anyway). Duplicates are removed after
+  the count is checked. An empty list is an `invalid params` error. More than 8 IDs
+  (duplicates count), or a value that is not a user ID (a name, `@handle` or channel
+  ID), is a tool error.
   Nothing is sent to Slack in either case.
 - `count` and `limit` take an integer, a string of digits (`"50"`), or a whole-number
   float (`50.0`). `null` or no value gives the default. Out-of-range values are
@@ -364,7 +366,12 @@ warning comes before any error, and on its own does not stop the server. Run
   because a shared channel keeps one ID across workspaces. Because every tool
   that takes a channel takes only conversation IDs, a blocked channel cannot be reached
   under its name or, for a DM, the other person's user ID. `open_conversation` takes
-  user IDs, but refuses to return a conversation that is blocked.
+  user IDs, and Slack reopens a closed DM or group DM when it is opened. Its ID is
+  known only after that, so the check is made first, by kind: if `blocked_channels`
+  lists any DM (`D...`), `open_conversation` refuses every DM; if it lists any `G...`
+  ID (a group DM or an older private channel), it refuses every group DM. The error
+  names the blocked ID, and `conversations.open` is not called, so a blocked
+  conversation is never reopened.
 - `send_message` never sets `reply_broadcast`, and refuses it as an argument. A thread
   reply stays in the thread.
 - There are no tools to edit, delete, or schedule messages.
@@ -406,8 +413,8 @@ ruby -Ilib -Itest -e 'ARGV.each { |f| require File.expand_path(f) }' test/*_test
 The tests need `minitest` and `rake` (see [Requirements](#requirements)). They cover
 the fan-out, workspace tagging, per-workspace errors, blocked channels, conversation-ID
 checks, the write tools (no broadcast, permalink, reaction names, opening DMs and
-group DMs), argument checks, rate limits, the token sources and token refresh, config loading, and the MCP protocol
-handling.
+group DMs), argument checks, rate limits, the token sources and token refresh, config
+loading, and the MCP protocol handling.
 
 ## License
 

@@ -8,12 +8,15 @@ class OpenConversationTest < Minitest::Test
     DM = { "ok" => true, "channel" => { "id" => "D0DM1", "is_im" => true } }.freeze
     GROUP = { "ok" => true, "channel" => { "id" => "G0GROUP1", "is_mpim" => true } }.freeze
 
-    def hub(open: DM)
+    ME = { "ok" => true, "user_id" => "U0ME" }.freeze
+    AUTH = ["tok", "auth.test", {}].freeze
+
+    def hub(open: DM, blocked: [])
         @calls = []
         calls = @calls
-        responses = { %w[tok conversations.open] => open }
+        responses = { %w[tok auth.test] => ME, %w[tok conversations.open] => open }
         SlackMulti::Hub.new(
-            workspaces: [SlackMulti::Workspace.new(name: "a", token: { "env" => "A" }, blocked_channels: ["DBLOCKED"])],
+            workspaces: [SlackMulti::Workspace.new(name: "a", token: { "env" => "A" }, blocked_channels: blocked)],
             token_resolver: FakeTokens.new({ "A" => "tok" }),
             client_factory: ->(t) { FakeClient.new(t, responses, calls) },
             log: StringIO.new
@@ -34,13 +37,13 @@ class OpenConversationTest < Minitest::Test
     def test_opens_a_dm_with_one_user
         r = hub.open_conversation(workspace: "a", users: ["U0USER1"])
         assert_equal({ workspace: "a", ok: true, channel: "D0DM1", kind: "dm", users: ["U0USER1"] }, r)
-        assert_equal [["tok", "conversations.open", { users: "U0USER1" }]], @calls
+        assert_equal [AUTH, ["tok", "conversations.open", { users: "U0USER1" }]], @calls
     end
 
     def test_opens_a_group_dm_with_several_users_comma_joined
         r = hub(open: GROUP).open_conversation(workspace: "a", users: users(3))
         assert_equal({ workspace: "a", ok: true, channel: "G0GROUP1", kind: "group_dm", users: users(3) }, r)
-        assert_equal [["tok", "conversations.open", { users: "U0USER1,U0USER2,U0USER3" }]], @calls
+        assert_equal [AUTH, ["tok", "conversations.open", { users: "U0USER1,U0USER2,U0USER3" }]], @calls
     end
 
     def test_eight_users_is_allowed
@@ -89,12 +92,6 @@ class OpenConversationTest < Minitest::Test
         assert_equal({ workspace: "a", ok: false, error: "conversations.open: user_not_found" }, r)
     end
 
-    def test_a_blocked_conversation_is_not_returned
-        r = hub(open: { "ok" => true, "channel" => { "id" => "DBLOCKED" } }).open_conversation(workspace: "a", users: ["U0USER1"])
-        assert_equal false, r[:ok]
-        assert_match(/is blocked by config/, r[:error])
-        refute r.key?(:channel)
-    end
 
     def test_tool_is_listed_and_returns_the_channel
         replies = serve(hub, { jsonrpc: "2.0", id: 1, method: "tools/list" }, call(2, { workspace: "a", users: ["U0USER1"] }))
@@ -123,5 +120,79 @@ class OpenConversationTest < Minitest::Test
         replies = serve(hub(open: { error: "missing_scope" }), call(1, { workspace: "a", users: users(2) }))
         assert_equal true, replies[0].dig("result", "isError")
         assert_match(/mpim:write/, replies[0].dig("result", "content", 0, "text"))
+    end
+
+    # Review fixes: kind follows Slack's reply, not the input count.
+
+    def test_kind_follows_the_reply_when_the_caller_is_listed
+        r = hub(open: DM).open_conversation(workspace: "a", users: %w[U0ME U0USER1])
+        assert_equal true, r[:ok]
+        assert_equal "dm", r[:kind]
+        assert_equal "D0DM1", r[:channel]
+    end
+
+    def test_kind_falls_back_to_the_id_prefix
+        r = hub(open: { "ok" => true, "channel" => { "id" => "G0GROUP1" } }).open_conversation(workspace: "a", users: users(2))
+        assert_equal "group_dm", r[:kind]
+        r = hub(open: { "ok" => true, "channel" => { "id" => "D0DM1" } }).open_conversation(workspace: "a", users: users(2))
+        assert_equal "dm", r[:kind]
+    end
+
+    def test_missing_scope_names_im_write_when_the_caller_and_one_other_are_listed
+        r = hub(open: { error: "missing_scope" }).open_conversation(workspace: "a", users: %w[U0USER1 U0ME])
+        assert_equal false, r[:ok]
+        assert_match(/opening a DM needs the im:write user scope/, r[:error])
+    end
+
+    # Review fixes: a blocked conversation is refused before conversations.open.
+
+    def test_a_blocked_dm_is_refused_before_slack_opens_anything
+        r = hub(blocked: ["DBLOCKED"]).open_conversation(workspace: "a", users: ["U0USER1"])
+        assert_equal false, r[:ok]
+        assert_match(/blocked_channels lists a DM \(DBLOCKED in a\)/, r[:error])
+        refute r.key?(:channel)
+        refute(@calls.any? { |c| c[1] == "conversations.open" })
+    end
+
+    def test_a_blocked_group_dm_is_refused_before_slack_opens_anything
+        r = hub(open: GROUP, blocked: ["GBLOCKED"]).open_conversation(workspace: "a", users: users(2))
+        assert_equal false, r[:ok]
+        assert_match(/blocked_channels lists a G\.\.\. ID \(GBLOCKED in a\)/, r[:error])
+        refute(@calls.any? { |c| c[1] == "conversations.open" })
+    end
+
+    def test_a_blocked_dm_does_not_stop_a_group_dm
+        r = hub(open: GROUP, blocked: ["DBLOCKED"]).open_conversation(workspace: "a", users: users(2))
+        assert_equal true, r[:ok]
+        assert_equal "G0GROUP1", r[:channel]
+    end
+
+    # Review fix: the 1-8 limit applies to the list as given, before duplicates go.
+
+    def test_nine_ids_with_a_duplicate_are_refused_before_slack
+        h = hub
+        e = assert_raises(SlackMulti::UsageError) { h.open_conversation(workspace: "a", users: users(8) + ["U0USER1"]) }
+        assert_match(/users must list 1 to 8 user IDs \(got 9\)/, e.message)
+        assert_empty @calls
+    end
+
+    def test_duplicates_are_removed
+        r = hub.open_conversation(workspace: "a", users: %w[U0USER1 U0USER1])
+        assert_equal ["U0USER1"], r[:users]
+        assert_equal "dm", r[:kind]
+    end
+
+    # Review fixes: a malformed reply is "no conversation ID", not a crash.
+
+    def test_a_channel_that_is_not_an_object_is_no_conversation_id
+        r = hub(open: { "ok" => true, "channel" => "D0DM1" }).open_conversation(workspace: "a", users: ["U0USER1"])
+        assert_equal({ workspace: "a", ok: false, error: "conversations.open: Slack returned no conversation ID" }, r)
+    end
+
+    def test_a_returned_id_that_is_not_a_conversation_id_is_refused
+        ["U0USER1", "d0dm1", "#general", ""].each do |bad|
+            r = hub(open: { "ok" => true, "channel" => { "id" => bad } }).open_conversation(workspace: "a", users: ["U0USER1"])
+            assert_equal({ workspace: "a", ok: false, error: "conversations.open: Slack returned no conversation ID" }, r, bad)
+        end
     end
 end

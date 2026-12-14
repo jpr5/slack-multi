@@ -183,32 +183,48 @@ module SlackMulti
         # Opens (or finds) the DM with one user, or the group DM with 2-8 users, as
         # the token's user, and returns its conversation ID for the other tools.
         # Opening an existing conversation returns the same ID, so a retry cannot
-        # make a second one. A conversation listed in blocked_channels is refused
-        # here too, so a blocked DM cannot be reached through the other person's
-        # user ID.
+        # make a second one.
+        #
+        # conversations.open is not free of side effects: it reopens a DM or group
+        # DM the user has closed. The hub cannot know the conversation's ID until
+        # Slack has opened it, so the blocklist is checked before the call by kind:
+        # if blocked_channels lists any DM (D...), every DM is refused; if it lists
+        # any G... ID (a group DM or an older private channel), every group DM is
+        # refused. A blocked conversation is thus never reopened. The ID Slack
+        # returns is checked again afterwards.
         def open_conversation(workspace:, users:)
-            ids = Array(users).map { |u| u.to_s.strip }.uniq
-            unless ids.size.between?(1, MAX_OPEN_USERS)
-                raise UsageError, "users must list 1 to #{MAX_OPEN_USERS} user IDs (got #{ids.size})"
+            given = Array(users)
+            unless given.size.between?(1, MAX_OPEN_USERS)
+                raise UsageError, "users must list 1 to #{MAX_OPEN_USERS} user IDs (got #{given.size})"
             end
+            ids = given.map { |u| u.to_s.strip }.uniq
             if (bad = ids.find { |u| !u.match?(USER_ID) })
                 raise UsageError, "#{bad.inspect} is not a user ID (U... or W..., upper-case)"
             end
-            kind = ids.size == 1 ? "dm" : "group_dm"
             ws = find_workspace(workspace)
             one(ws) do |client|
+                me = client.call("auth.test")["user_id"]
+                raise SlackError, "auth.test: Slack returned no user ID" unless me.is_a?(String) && !me.empty?
+                # Slack adds the caller itself, so [me, other] opens the DM with other.
+                expected = (ids - [me]).size > 1 ? "group_dm" : "dm"
+                if (refusal = open_refusal(expected))
+                    next { ok: false, error: refusal }
+                end
                 body = begin
                     client.call("conversations.open", users: ids.join(","))
                 rescue SlackError => e
                     raise unless e.message.end_with?(": missing_scope")
-                    scope = kind == "dm" ? "im:write" : "mpim:write"
-                    raise SlackError, "#{e.message}; opening a #{kind == "dm" ? "DM" : "group DM"} needs the " \
+                    scope = expected == "dm" ? "im:write" : "mpim:write"
+                    raise SlackError, "#{e.message}; opening a #{expected == "dm" ? "DM" : "group DM"} needs the " \
                                       "#{scope} user scope: add it to the app and reinstall the app"
                 end
-                channel = body.dig("channel", "id")
-                next { ok: false, error: "conversations.open: Slack returned no conversation ID" } unless channel.is_a?(String)
+                ch = body["channel"]
+                channel = ch.is_a?(Hash) ? ch["id"] : nil
+                unless channel.is_a?(String) && channel.match?(CONVERSATION_ID)
+                    next { ok: false, error: "conversations.open: Slack returned no conversation ID" }
+                end
                 next { ok: false, error: "the conversation Slack opened is blocked by config" } if blocked?(channel)
-                { channel: channel, kind: kind, users: ids }
+                { channel: channel, kind: conversation_kind(ch, channel, expected), users: ids }
             end
         end
 
@@ -257,6 +273,27 @@ module SlackMulti
         # True if any configured workspace blocks the ID (see initialize).
         def blocked?(channel_id)
             @blocked.key?(channel_id.to_s.strip.upcase)
+        end
+
+        # The reason open_conversation must not open a conversation of this kind, or
+        # nil. A DM has a D... ID; a group DM has a G... ID.
+        def open_refusal(kind)
+            prefix, what = kind == "dm" ? ["D", "a DM"] : ["G", "a G... ID"]
+            hit = @blocked.keys.find { |id| id.start_with?(prefix) }
+            return nil unless hit
+            "blocked_channels lists #{what} (#{hit} in #{@blocked[hit]}), and the hub cannot tell which " \
+                "#{kind == "dm" ? "DM" : "group DM"} Slack would open before Slack opens (or reopens) it, " \
+                "so open_conversation refuses every #{kind == "dm" ? "DM" : "group DM"}"
+        end
+
+        # dm or group_dm, from Slack's reply: is_im / is_mpim, else the ID prefix
+        # (D... is a DM, G... a group DM), else what the user list implied.
+        def conversation_kind(reply, id, expected)
+            return "dm" if reply["is_im"] == true
+            return "group_dm" if reply["is_mpim"] == true
+            return "dm" if id.start_with?("D")
+            return "group_dm" if id.start_with?("G")
+            expected
         end
 
         # The Slack error codes that make the hub read the token again: invalid_auth,

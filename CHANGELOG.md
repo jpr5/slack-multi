@@ -7,7 +7,11 @@
   and kind (`dm` or `group_dm`). It needs the new user scopes `im:write` (DM) and
   `mpim:write` (group DM), now in `slack-app-manifest.json`; add them and reinstall
   the app to use it. Without them, the `missing_scope` error names the scope to add.
-  A conversation listed in `blocked_channels` is refused.
+  `kind` comes from Slack's reply, so your own ID plus one other person gives a DM.
+  Slack reopens a closed conversation when it is opened, so the blocklist is
+  checked first: if `blocked_channels` lists any DM (`D...`), every DM is refused,
+  and if it lists any `G...` ID, every group DM is refused, before
+  `conversations.open` is called.
 - With no config file at the default path, the server now starts instead of exiting
   with status 1. It answers `initialize` and `tools/list` as usual, so MCP
   directories (Glama and others) that start it without a config can list its tools.
