@@ -8,6 +8,17 @@ require "uri"
 module SlackMulti
     class SlackError < StandardError; end
 
+    # missing_scope, with the scope Slack says the call needs (its "needed"
+    # field), or nil if Slack did not name one in the expected form.
+    class MissingScope < SlackError
+        attr_reader :needed
+
+        def initialize(message, needed)
+            super(message)
+            @needed = needed
+        end
+    end
+
     # A reply that is not a Slack JSON object: not JSON (an HTTP error page, say),
     # not an object, or an object with no true/false "ok" field (a gateway's
     # {"message":"Bad Gateway"}, say). It does not say whether Slack did the request.
@@ -33,6 +44,9 @@ module SlackMulti
         # Slack error codes are short snake_case words. Anything else (an object, a
         # long or free-form string) is not echoed, for the same reason as the body.
         ERROR_CODE = /\A[a-z0-9_]{1,64}\z/
+        # The "needed" field of a missing_scope reply: one scope or a comma-separated
+        # list (e.g. groups:read). Anything else is not echoed.
+        SCOPE_LIST = /\A[a-z][a-z0-9_.:,]{0,199}\z/
 
         def initialize(token, open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT,
                        transport: nil, sleeper: ->(s) { sleep(s) })
@@ -68,7 +82,11 @@ module SlackMulti
                 raise SlackError, "#{method}: rate_limited (retry after #{retry_after(res)}s)" if res.code == "429"
             end
             body = parse(method, res)
-            raise SlackError, "#{method}: #{error_code(body)}" unless body["ok"]
+            unless body["ok"]
+                code = error_code(body)
+                raise MissingScope.new("#{method}: #{code}", needed_scope(body)) if code == "missing_scope"
+                raise SlackError, "#{method}: #{code}"
+            end
             body
         end
 
@@ -86,6 +104,11 @@ module SlackMulti
         def error_code(body)
             code = body["error"]
             code.is_a?(String) && code.match?(ERROR_CODE) ? code : "unknown_error"
+        end
+
+        def needed_scope(body)
+            needed = body["needed"]
+            needed.is_a?(String) && needed.match?(SCOPE_LIST) ? needed : nil
         end
 
         def retry_after(res)

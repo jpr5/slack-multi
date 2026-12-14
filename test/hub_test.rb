@@ -27,6 +27,8 @@ class FakeClient
     def call(method, params = {})
         @calls << [@token, method, params]
         resp = @responses.fetch([@token, method])
+        resp = resp.call(params) if resp.is_a?(Proc)
+        raise SlackMulti::MissingScope.new("#{method}: missing_scope", resp[:needed]) if resp.key?(:needed)
         raise SlackMulti::SlackError, "#{method}: #{resp[:error]}" if resp[:error]
         resp
     end

@@ -49,10 +49,13 @@ module SlackMulti
                 (w.blocked_channels || []).each { |b| @blocked[b.to_s.strip.upcase] ||= w.name }
             end
             @blocked.freeze
-            # Per process: each workspace's own user ID (auth.test), and the sorted
-            # member IDs of each blocked DM or group DM (see blocked_members).
+            # Each blocked ID with each workspace that lists it, for open_conversation.
+            @blocked_by = @workspaces.flat_map { |w| (w.blocked_channels || []).map { |b| [b.to_s.strip.upcase, w] } }
+                                     .uniq { |id, w| [id, w.name] }.freeze
+            # Per process: each workspace's own user ID (auth.test), and what each
+            # blocked ID is, per workspace that lists it (see blocked_lookup).
             @callers = {}
-            @blocked_members = {}
+            @blocked_lookups = {}
             @lookup_lock = Mutex.new
         end
 
@@ -192,12 +195,13 @@ module SlackMulti
         #
         # conversations.open is not free of side effects: it reopens a DM or group
         # DM the user has closed. The hub cannot know the conversation's ID until
-        # Slack has opened it, so before the call it reads the members of each
-        # blocked DM (D...) or G... ID of the kind asked for, and refuses when the
-        # users asked for, with the caller added, are exactly those members. If it
-        # cannot read them, it refuses every conversation of that kind. A blocked
-        # conversation is thus never reopened. The ID Slack returns is checked
-        # again afterwards.
+        # Slack has opened it, so before the call it reads each blocked ID: its kind
+        # (conversations.info, not the ID prefix) and, for a DM or group DM of the
+        # kind asked for, its members. It refuses when the users asked for, with the
+        # caller added, are exactly those members. Blocked channels are ignored. If
+        # it cannot read a blocked ID listed by this workspace, it refuses every
+        # conversation of that kind in this workspace (see open_refusal). The ID
+        # Slack returns is checked again afterwards.
         def open_conversation(workspace:, users:)
             given = Array(users)
             unless given.size.between?(1, MAX_OPEN_USERS)
@@ -212,7 +216,7 @@ module SlackMulti
                 me = caller_id(ws, client)
                 # Slack adds the caller itself, so [me, other] opens the DM with other.
                 expected = (ids - [me]).size > 1 ? "group_dm" : "dm"
-                if (refusal = open_refusal(expected, (ids + [me]).uniq.sort))
+                if (refusal = open_refusal(ws, expected, (ids + [me]).uniq.sort))
                     next { ok: false, error: refusal }
                 end
                 body = begin
@@ -280,25 +284,35 @@ module SlackMulti
             @blocked.key?(channel_id.to_s.strip.upcase)
         end
 
-        # The reason open_conversation must not open a conversation of this kind
-        # with these members (the caller included, sorted), or nil. A DM has a D...
-        # ID; a group DM has a G... ID. A blocked ID whose members cannot be read
-        # refuses every conversation of its kind (fail closed).
-        def open_refusal(kind, members)
-            prefix, what = kind == "dm" ? ["D", "DM"] : ["G", "group DM"]
-            @blocked.each do |id, owner|
-                next unless id.start_with?(prefix)
+        # The reason open_conversation in ws must not open a conversation of this
+        # kind with these members (the caller included, sorted), or nil. A DM always
+        # has a D... ID, so a DM is checked against the blocked D... IDs and a group
+        # DM against every other blocked ID; conversations.info says which of those
+        # is a group DM (a new one can have a C... ID). Each ID is read with the
+        # token of each workspace that lists it. A read that fails in ws refuses
+        # every conversation of the kind (fail closed); one that fails in another
+        # workspace is logged and skipped, and the ID Slack returns is still checked
+        # after the open.
+        def open_refusal(ws, kind, members)
+            what = kind == "dm" ? "DM" : "group DM"
+            @blocked_by.each do |id, owner|
+                next unless id.start_with?("D") == (kind == "dm")
                 begin
-                    blocked = blocked_members(id, owner)
+                    found = blocked_lookup(id, owner)
                 rescue StandardError => e
-                    scope = kind == "dm" ? "im:read" : "mpim:read (groups:read if #{id} is a private channel)"
-                    return "could not read the members of the blocked #{what} #{id} (in #{owner}): #{safe_error(e)}. " \
-                           "Reading them needs the #{scope} user scope: add the #{kind == "dm" ? "im:read" : "mpim:read"} " \
-                           "user scope and reinstall the app. Until then open_conversation refuses every #{what}, " \
-                           "so that a blocked #{what} is never reopened"
+                    if owner.name != ws.name
+                        @log.puts("slack-multi: open_conversation in #{ws.name}: could not read the blocked " \
+                                  "conversation #{id} (in #{owner.name}): #{safe_error(e)}")
+                        next
+                    end
+                    fix = e.is_a?(MissingScope) && e.needed ? " Slack says reading it needs the #{e.needed} user scope: " \
+                                                              "add it to the app and reinstall the app." : ""
+                    return "could not read the blocked conversation #{id} (in #{owner.name}): #{safe_error(e)}.#{fix} " \
+                           "Until then open_conversation refuses every #{what} in #{owner.name}, so that a blocked " \
+                           "#{what} is never reopened"
                 end
-                if blocked == members
-                    return "the conversation with these users is the blocked #{what} #{id} (in #{owner}), " \
+                if found[:kind] == kind && found[:members] == members
+                    return "the conversation with these users is the blocked #{what} #{id} (in #{owner.name}), " \
                            "so open_conversation does not open it"
                 end
             end
@@ -315,27 +329,49 @@ module SlackMulti
             @lookup_lock.synchronize { @callers[ws.name] = me }
         end
 
-        # The sorted member IDs of a blocked DM or group DM, read once per process
-        # with the token of the workspace that lists it: conversations.info gives a
-        # DM's other user (the token's user is the second member), and
-        # conversations.members lists a group DM. Only reads; nothing is opened.
-        def blocked_members(id, owner)
-            if (known = @lookup_lock.synchronize { @blocked_members[id] })
+        # What a blocked ID is, read once per process per workspace that lists it,
+        # with that workspace's token: { kind: "dm" or "group_dm", members: sorted
+        # member IDs }, or { kind: nil } for a channel (public or private), which
+        # open_conversation cannot open. conversations.info gives the kind and a
+        # DM's other user (the token's user is the second member); conversations.members
+        # lists a group DM. Only reads; nothing is opened. A failed read is not kept.
+        def blocked_lookup(id, ws)
+            key = [ws.name, id]
+            if (known = @lookup_lock.synchronize { @blocked_lookups[key] })
                 return known
             end
-            ws = @workspaces.find { |w| w.name == owner }
-            members = with_client(ws) do |client|
+            found = with_client(ws) do |client|
                 if id.start_with?("D")
                     ch = client.call("conversations.info", channel: id)["channel"]
                     user = ch.is_a?(Hash) ? ch["user"] : nil
                     raise SlackError, "conversations.info: Slack returned no user for the DM" unless user.is_a?(String) && user.match?(USER_ID)
-                    [user, caller_id(ws, client)]
+                    { kind: "dm", members: [user, caller_id(ws, client)].uniq.sort.freeze }
+                elsif group_dm?(client, id)
+                    { kind: "group_dm", members: group_members(client, id).uniq.sort.freeze }
                 else
-                    group_members(client, id)
+                    { kind: nil }
                 end
             end
-            members = members.uniq.sort.freeze
-            @lookup_lock.synchronize { @blocked_members[id] = members }
+            @lookup_lock.synchronize { @blocked_lookups[key] = found.freeze }
+        end
+
+        # Scopes that only reading a channel (not a DM or group DM) needs.
+        CHANNEL_SCOPES = %w[channels:read groups:read].freeze
+
+        # True if conversations.info says the non-D... ID is a group DM, false if it
+        # says it is a channel. Reading a channel needs channels:read or groups:read,
+        # which the app does not request: a missing_scope that needs only those
+        # scopes also means a channel. Anything else raises (fail closed).
+        def group_dm?(client, id)
+            ch = begin
+                client.call("conversations.info", channel: id)["channel"]
+            rescue MissingScope => e
+                raise unless e.needed && (e.needed.split(",") - CHANNEL_SCOPES).empty?
+                return false
+            end
+            return true if ch.is_a?(Hash) && ch["is_mpim"] == true
+            return false if ch.is_a?(Hash) && ch["is_mpim"] == false && ch["is_im"] != true
+            raise SlackError, "conversations.info: Slack did not say whether it is a group DM"
         end
 
         def group_members(client, id)
