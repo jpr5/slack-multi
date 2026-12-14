@@ -15,14 +15,20 @@ module SlackMulti
     # Fans read calls out across every configured workspace and tags each result
     # with the workspace it came from. A workspace that fails (missing or revoked
     # token, Slack error) yields a per-workspace error entry; it never fails the call.
-    # The write calls (send_message, add_reaction) act on one workspace, as the
-    # token's user, and refuse blocked channels just like the reads.
+    # The write calls (send_message, add_reaction, open_conversation) act on one
+    # workspace, as the token's user, and refuse blocked channels just like the reads.
     class Hub
         attr_reader :workspaces
 
         # Seconds during which a token that the source gave back unchanged after
         # Slack rejected it is not read again (see with_client).
         REREAD_BACKOFF = 60
+
+        # A Slack user ID: U... or, on Enterprise Grid, W..., upper-case.
+        USER_ID = /\A[UW][A-Z0-9]+\z/
+
+        # conversations.open takes at most 8 users (a group DM with you makes 9).
+        MAX_OPEN_USERS = 8
 
         def initialize(workspaces:, token_resolver: TokenResolver.new,
                        client_factory: ->(token) { SlackClient.new(token) },
@@ -171,6 +177,38 @@ module SlackMulti
                 write_call(client, "reactions.add", "the reaction may have been added",
                            channel: channel, timestamp: ts, name: name)
                 { channel: channel, ts: ts, emoji: name }
+            end
+        end
+
+        # Opens (or finds) the DM with one user, or the group DM with 2-8 users, as
+        # the token's user, and returns its conversation ID for the other tools.
+        # Opening an existing conversation returns the same ID, so a retry cannot
+        # make a second one. A conversation listed in blocked_channels is refused
+        # here too, so a blocked DM cannot be reached through the other person's
+        # user ID.
+        def open_conversation(workspace:, users:)
+            ids = Array(users).map { |u| u.to_s.strip }.uniq
+            unless ids.size.between?(1, MAX_OPEN_USERS)
+                raise UsageError, "users must list 1 to #{MAX_OPEN_USERS} user IDs (got #{ids.size})"
+            end
+            if (bad = ids.find { |u| !u.match?(USER_ID) })
+                raise UsageError, "#{bad.inspect} is not a user ID (U... or W..., upper-case)"
+            end
+            kind = ids.size == 1 ? "dm" : "group_dm"
+            ws = find_workspace(workspace)
+            one(ws) do |client|
+                body = begin
+                    client.call("conversations.open", users: ids.join(","))
+                rescue SlackError => e
+                    raise unless e.message.end_with?(": missing_scope")
+                    scope = kind == "dm" ? "im:write" : "mpim:write"
+                    raise SlackError, "#{e.message}; opening a #{kind == "dm" ? "DM" : "group DM"} needs the " \
+                                      "#{scope} user scope: add it to the app and reinstall the app"
+                end
+                channel = body.dig("channel", "id")
+                next { ok: false, error: "conversations.open: Slack returned no conversation ID" } unless channel.is_a?(String)
+                next { ok: false, error: "the conversation Slack opened is blocked by config" } if blocked?(channel)
+                { channel: channel, kind: kind, users: ids }
             end
         end
 
