@@ -14,7 +14,9 @@
         "mpim:history",
         "reactions:read",
         "chat:write",
-        "reactions:write"
+        "reactions:write",
+        "im:write",
+        "mpim:write"
       ]
     }
   },
