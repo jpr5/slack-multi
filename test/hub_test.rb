@@ -27,6 +27,8 @@ class FakeClient
     def call(method, params = {})
         @calls << [@token, method, params]
         resp = @responses.fetch([@token, method])
+        resp = resp.call(params) if resp.is_a?(Proc)
+        raise SlackMulti::MissingScope.new("#{method}: missing_scope", resp[:needed]) if resp.key?(:needed)
         raise SlackMulti::SlackError, "#{method}: #{resp[:error]}" if resp[:error]
         resp
     end
@@ -416,7 +418,7 @@ class McpServerTest < Minitest::Test
         )
         assert_equal [1, 2, 3, 4, 5, 6], replies.map { |r| r["id"] }
         names = replies[1]["result"]["tools"].map { |t| t["name"] }
-        assert_equal %w[search read_channel read_thread get_reactions send_message add_reaction list_workspaces], names
+        assert_equal %w[search read_channel read_thread get_reactions send_message add_reaction open_conversation list_workspaces], names
         refute(names.any? { |n| n =~ /update|delete|schedule/ })
         body = JSON.parse(replies[2]["result"]["content"][0]["text"])
         assert_equal "a", body["workspaces"][0]["workspace"]

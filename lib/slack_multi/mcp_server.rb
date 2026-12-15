@@ -8,7 +8,8 @@ module SlackMulti
     VERSION = "1.0.0"
 
     # Hand-rolled MCP server over stdio (newline-delimited JSON-RPC 2.0).
-    # The only tools that write to Slack are send_message and add_reaction.
+    # The only tools that write to Slack are send_message, add_reaction and
+    # open_conversation.
     class McpServer
         PROTOCOL_VERSION = "2025-06-18"
         SUPPORTED_PROTOCOL_VERSIONS = [PROTOCOL_VERSION, "2025-03-26", "2024-11-05"].freeze
@@ -108,6 +109,21 @@ module SlackMulti
                 },
             },
             {
+                name: "open_conversation",
+                description: "Open (or find) a DM with one user, or a group DM with 2-8 users, as you, in one workspace " \
+                             "(conversations.open). Returns the conversation ID (channel) and kind (dm or group_dm); " \
+                             "pass channel to send_message or read_channel.",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        workspace: WS_PROP,
+                        users: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 8,
+                                 description: "1-8 user IDs, e.g. UXXXXXXXXXX (1 opens a DM, 2-8 a group DM)" },
+                    },
+                    required: %w[workspace users],
+                },
+            },
+            {
                 name: "list_workspaces",
                 description: "List configured workspaces and whether each token works (auth.test).",
                 inputSchema: { type: "object", properties: {} },
@@ -202,6 +218,7 @@ module SlackMulti
                 when "get_reactions" then @hub.get_reactions(**args.slice(:workspace, :channel, :ts))
                 when "send_message" then @hub.send_message(**args.slice(:workspace, :channel, :text, :thread_ts))
                 when "add_reaction" then @hub.add_reaction(**args.slice(:workspace, :channel, :ts, :emoji))
+                when "open_conversation" then @hub.open_conversation(**args.slice(:workspace, :users))
                 when "list_workspaces" then @hub.list_workspaces
                 else raise UsageError, "unknown tool #{params["name"].to_s[0, 64]}"
                 end

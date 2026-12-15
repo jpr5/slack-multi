@@ -12,9 +12,13 @@
         "groups:history",
         "im:history",
         "mpim:history",
+        "im:read",
+        "mpim:read",
         "reactions:read",
         "chat:write",
-        "reactions:write"
+        "reactions:write",
+        "im:write",
+        "mpim:write"
       ]
     }
   },

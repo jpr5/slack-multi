@@ -2,6 +2,23 @@
 
 ## 1.0.1 (unreleased)
 
+- New tool `open_conversation(workspace, users)`: opens the DM with one user, or the
+  group DM with 2 to 8 users (`conversations.open`), and returns its conversation ID
+  and kind (`dm` or `group_dm`). It needs the new user scopes `im:write` (DM) and
+  `mpim:write` (group DM), now in `slack-app-manifest.json`; add them and reinstall
+  the app to use it. Without them, the `missing_scope` error names the scope to add.
+  `kind` comes from Slack's reply, so your own ID plus one other person gives a DM.
+  Slack reopens a closed conversation when it is opened, so the blocklist is
+  checked first. The hub asks `conversations.info` what each blocked ID is (not
+  its prefix: a new group DM can have a `C...` ID), reads the members of each
+  blocked DM or group DM, and refuses only when the users given, plus you, are
+  exactly those members. Blocked channels, public or private, are ignored here. So
+  a blocked DM with one person does not stop a DM with someone else. These reads
+  need the new user scopes `im:read` and `mpim:read`, now in
+  `slack-app-manifest.json`. If a read fails, every DM (or every group DM) in the
+  workspace that lists the blocked ID is refused, and for `missing_scope` the
+  error names the scope Slack says is needed. Your own user ID and these lookups
+  are kept per workspace until the server restarts.
 - With no config file at the default path, the server now starts instead of exiting
   with status 1. It answers `initialize` and `tools/list` as usual, so MCP
   directories (Glama and others) that start it without a config can list its tools.

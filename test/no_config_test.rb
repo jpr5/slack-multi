@@ -44,7 +44,7 @@ class NoConfigTest < Minitest::Test
 
         assert_equal({ "name" => "slack-multi", "version" => SlackMulti::VERSION }, replies[0].dig("result", "serverInfo"))
         names = replies[1].dig("result", "tools").map { |t| t["name"] }
-        assert_equal %w[search read_channel read_thread get_reactions send_message add_reaction list_workspaces], names
+        assert_equal %w[search read_channel read_thread get_reactions send_message add_reaction open_conversation list_workspaces], names
 
         replies[2..].each do |r|
             assert_nil r["error"], "a tool error, not a JSON-RPC error"
@@ -110,7 +110,7 @@ class NoConfigTest < Minitest::Test
     # required argument not listed here fails the test, so the list stays complete.
     VALID_ARGS = {
         "query" => "x", "workspace" => "w", "channel" => "C0123ABCD", "ts" => "1712345678.000100",
-        "text" => "x", "emoji" => "white_check_mark",
+        "text" => "x", "emoji" => "white_check_mark", "users" => ["U0123ABCD"],
     }.freeze
 
     # Every tool that tools/list returns, called with valid arguments, gets the

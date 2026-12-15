@@ -5,9 +5,9 @@ One `search` call fans out to every workspace you configure and tags each result
 the workspace it came from.
 
 It acts as you. It uses your own user token in each workspace, so it sees what you can
-see, and a message it posts appears under your name. It can post a message and add a
-reaction in one workspace at a time. It has no tools that edit, delete, or schedule
-anything in Slack.
+see, and a message it posts appears under your name. It can post a message, add a
+reaction, and open a DM or group DM in one workspace at a time. It has no tools that
+edit, delete, or schedule anything in Slack.
 
 ## Quick start
 
@@ -42,6 +42,7 @@ still answer. A call fails as a whole only when every workspace it ran in failed
 | `get_reactions(workspace, channel, ts)` | Reactions on one message. | `reactions.get` |
 | `send_message(workspace, channel, text, thread_ts?)` | Post a message as you. With `thread_ts` it replies in that thread and never broadcasts the reply to the channel. Returns `channel`, `ts`, and `permalink`. If the post succeeds but the permalink lookup fails, the result is still `ok: true` and carries `permalink_error` instead of `permalink`: the message was posted, so do not send it again. | `chat.postMessage`, `chat.getPermalink` |
 | `add_reaction(workspace, channel, ts, emoji)` | Add a reaction as you. `emoji` is the name without colons, for example `white_check_mark`. | `reactions.add` |
+| `open_conversation(workspace, users)` | Open the DM with one user, or the group DM with 2 to 8 users, as you. If it already exists, Slack returns the existing one. Returns `channel` (the conversation ID, to pass to `send_message` or `read_channel`), `kind` (`dm` or `group_dm`) and `users`. Without the scope it needs (`im:write` for a DM, `mpim:write` for a group DM), the error names that scope. It refuses a DM or group DM that `blocked_channels` lists: before it opens anything, it asks Slack what each blocked ID is, reads the members of each blocked DM or group DM (`im:read`, `mpim:read`), and refuses when the users given, plus you, are exactly those members. Blocked channels are ignored. If it cannot read a blocked ID, it refuses every DM (or every group DM) in that workspace, and the error names the scope Slack says is needed. | `conversations.open` (`conversations.info`, `conversations.members` and `auth.test` for the blocklist check) |
 | `list_workspaces()` | Configured workspaces and whether each token works. | `auth.test` |
 
 ### Arguments
@@ -53,7 +54,15 @@ still answer. A call fails as a whole only when every workspace it ran in failed
   or group DM) or `D...` (DM), in upper case. Channel names such as `#general` or
   `general` and user IDs such as `U...` are refused, because Slack would resolve them
   itself and a blocked channel or DM could then be reached under another name. Get
-  IDs from `search` results (`channel_id`) or from the channel's details in Slack.
+  IDs from `search` results (`channel_id`) or from the channel's details in Slack;
+  for a DM or group DM, `open_conversation` returns the ID.
+- `users` (for `open_conversation`) must be a list of 1 to 8 user IDs, `U...` or
+  `W...`, in upper case. One other person opens a DM, two to eight open a group DM
+  (your own ID may be listed; Slack adds you anyway). Duplicates are removed after
+  the count is checked. An empty list is an `invalid params` error. More than 8 IDs
+  (duplicates count), or a value that is not a user ID (a name, `@handle` or channel
+  ID), is a tool error.
+  Nothing is sent to Slack in either case.
 - `count` and `limit` take an integer, a string of digits (`"50"`), or a whole-number
   float (`50.0`). `null` or no value gives the default. Out-of-range values are
   clamped: `count` to 1-100 (default 20), `limit` to 1-200 (default 50 for
@@ -120,14 +129,20 @@ for these **user** scopes only:
 | `groups:history` | private channels |
 | `im:history` | DMs |
 | `mpim:history` | group DMs |
+| `im:read` | `open_conversation`: who a blocked DM is with |
+| `mpim:read` | `open_conversation`: who is in a blocked group DM |
 | `reactions:read` | `get_reactions` |
 | `chat:write` | `send_message` |
 | `reactions:write` | `add_reaction` |
+| `im:write` | `open_conversation` with one user (a DM) |
+| `mpim:write` | `open_conversation` with 2 to 8 users (a group DM) |
 
-The two write scopes are needed only for `send_message` and `add_reaction`. If you
-installed the app before they were added, add them under **OAuth & Permissions**
-(or update the manifest) and reinstall the app to get a token that carries them.
-Without them those two tools return `missing_scope`; the read tools still work.
+The four write scopes are needed only for `send_message`, `add_reaction` and
+`open_conversation`; `im:read` and `mpim:read` only for `open_conversation` when
+`blocked_channels` lists a DM or group DM. If you installed the app before they were added, add them under
+**OAuth & Permissions** (or update the manifest) and reinstall the app to get a token
+that carries them. Without them those tools return `missing_scope` (for
+`open_conversation`, the error names the scope to add); the read tools still work.
 
 For each workspace:
 
@@ -351,14 +366,29 @@ warning comes before any error, and on its own does not stop the server. Run
 - Put channels and DMs that an assistant must never see in `blocked_channels`, by
   conversation ID. The read tools and write tools refuse them, and search drops their
   hits, in every workspace: an ID blocked in one workspace is blocked in all of them,
-  because a shared channel keeps one ID across workspaces. Because every tool takes
-  only conversation IDs, a blocked channel cannot be reached under its name or, for a
-  DM, the other person's user ID.
+  because a shared channel keeps one ID across workspaces. Because every tool
+  that takes a channel takes only conversation IDs, a blocked channel cannot be reached
+  under its name or, for a DM, the other person's user ID. `open_conversation` takes
+  user IDs, and Slack reopens a closed DM or group DM when it is opened. Its ID is
+  known only after that, so the check is made first. For each blocked ID,
+  `open_conversation` asks `conversations.info` what it is, with the token of each
+  workspace that lists it. The ID prefix is not used: a new group DM can have a
+  `C...` ID. Blocked channels, public or private, are ignored; a `missing_scope`
+  that needs only `channels:read` or `groups:read` also means a channel. For a
+  blocked DM (`im:read`) or group DM (`mpim:read`, `conversations.members`) of the
+  kind asked for, it refuses when the users given, plus you, are exactly its
+  members. These reads open nothing, and their results are kept per workspace
+  until the server restarts. If a read fails in the workspace you open in, it
+  refuses every DM (or every group DM) there, and for `missing_scope` the error
+  names the scope Slack says is needed. A read that fails in another workspace is
+  logged and skipped. In every refusal `conversations.open` is not called. The ID
+  Slack returns is checked against the blocklist again after the open.
 - `send_message` never sets `reply_broadcast`, and refuses it as an argument. A thread
   reply stays in the thread.
 - There are no tools to edit, delete, or schedule messages.
-- If you only want read access, remove `chat:write` and `reactions:write` from the
-  manifest before you install the app. The two write tools then return `missing_scope`.
+- If you only want read access, remove `chat:write`, `reactions:write`, `im:write`
+  and `mpim:write` from the manifest before you install the app. The write tools
+  then return `missing_scope`.
 - Tokens stay in your keychain, password manager, or environment, and are held only
   in the server's memory. The config file refuses a token value, and the server never
   logs a token.
@@ -393,9 +423,9 @@ ruby -Ilib -Itest -e 'ARGV.each { |f| require File.expand_path(f) }' test/*_test
 
 The tests need `minitest` and `rake` (see [Requirements](#requirements)). They cover
 the fan-out, workspace tagging, per-workspace errors, blocked channels, conversation-ID
-checks, the write tools (no broadcast, permalink, reaction names), argument checks,
-rate limits, the token sources and token refresh, config loading, and the MCP protocol
-handling.
+checks, the write tools (no broadcast, permalink, reaction names, opening DMs and
+group DMs), argument checks, rate limits, the token sources and token refresh, config
+loading, and the MCP protocol handling.
 
 ## License
 
