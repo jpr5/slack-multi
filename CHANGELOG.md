@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 (unreleased)
+## 1.0.1 (Dec 14, 2026)
 
 - Docker image and automatic releases. Each `v*` tag runs the tests, pushes
   `ghcr.io/jpr5/slack-multi:<version>` and `:latest` (amd64 and arm64), and
