@@ -1,0 +1,7 @@
+# Only what the image needs; never local config or env files.
+*
+!bin/
+!lib/
+!LICENSE
+!workspaces.example.yml
+!slack-app-manifest.json

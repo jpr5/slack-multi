@@ -11,7 +11,8 @@ edit, delete, or schedule anything in Slack.
 
 ## Quick start
 
-1. Install Ruby 3.1 or newer and clone this repository.
+1. Install the Docker image, or Ruby 3.1 or newer and a clone of this repository
+   ([Install](#install)).
 2. In each workspace, create a Slack app from the manifest and copy its user token
    ([Create the Slack app](#create-the-slack-app-once-per-workspace)).
 3. Store each token in the macOS Keychain, 1Password, or an environment variable.
@@ -19,6 +20,63 @@ edit, delete, or schedule anything in Slack.
    ([Configure](#configure)).
 5. Register the server with your MCP client ([Register with Claude Code](#register-with-claude-code)).
 6. Ask your client to call `list_workspaces`. Each workspace must show `ok: true`.
+
+## Install
+
+Two ways to run the server: the Docker image, or Ruby and a clone of this repository.
+
+### Docker
+
+The image is `ghcr.io/jpr5/slack-multi` (amd64 and arm64), tagged with each release
+version and `latest`. It holds no config and no token. Mount your config directory
+(see [Configure](#configure)) and pass each token as an environment variable:
+
+```sh
+docker run -i --rm \
+    -v "$HOME/.config/slack-multi:/home/app/.config/slack-multi:ro" \
+    -e SLACK_TOKEN_WORK \
+    ghcr.io/jpr5/slack-multi:latest
+```
+
+In the container, use only `env:` token sources. A `command:` or `op:` source runs
+inside the container, which has no macOS Keychain and no 1Password CLI. Add one `-e`
+for each variable your config names.
+
+Register it with Claude Code:
+
+```sh
+claude mcp add --scope user slack-multi -- docker run -i --rm \
+    -v "$HOME/.config/slack-multi:/home/app/.config/slack-multi:ro" \
+    -e SLACK_TOKEN_WORK \
+    ghcr.io/jpr5/slack-multi:latest
+```
+
+Or in a project `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "slack-multi": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-v", "/Users/you/.config/slack-multi:/home/app/.config/slack-multi:ro",
+        "-e", "SLACK_TOKEN_WORK",
+        "ghcr.io/jpr5/slack-multi:latest"
+      ]
+    }
+  }
+}
+```
+
+`-e SLACK_TOKEN_WORK` passes the variable from the environment that starts Docker.
+Without a config file the server still starts, answers `initialize` and
+`tools/list`, and returns an error for each tool call.
+
+### Ruby
+
+Install Ruby 3.1 or newer, clone this repository, and register
+`bin/slack-multi-mcp` (see [Register with Claude Code](#register-with-claude-code)).
 
 ## Why
 
