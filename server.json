@@ -3,10 +3,19 @@
   "name": "io.github.jpr5/slack-multi",
   "title": "slack-multi",
   "description": "Search, read and post across all your Slack workspaces at once, using your own user tokens.",
-  "version": "1.0.0",
-  "websiteUrl": "https://github.com/jpr5/slack-multi#quick-start",
+  "version": "1.0.1",
+  "websiteUrl": "https://github.com/jpr5/slack-multi#install",
   "repository": {
     "url": "https://github.com/jpr5/slack-multi",
     "source": "github"
-  }
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/jpr5/slack-multi:1.0.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
 }

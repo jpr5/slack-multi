@@ -1,7 +1,13 @@
 # Changelog
 
-## 1.0.1 (unreleased)
+## 1.0.1 (Dec 14, 2026)
 
+- Docker image and automatic releases. Each `v*` tag runs the tests, pushes
+  `ghcr.io/jpr5/slack-multi:<version>` and `:latest` (amd64 and arm64), and
+  publishes `server.json` to the official MCP Registry, with the image as an OCI
+  package. The release stops if the tag, the server version and `server.json`
+  disagree. CI runs the tests on Ruby 3.1 and 3.4 and checks that the image answers
+  `initialize` and `tools/list`. README has a new Install section.
 - New tool `open_conversation(workspace, users)`: opens the DM with one user, or the
   group DM with 2 to 8 users (`conversations.open`), and returns its conversation ID
   and kind (`dm` or `group_dm`). It needs the new user scopes `im:write` (DM) and
